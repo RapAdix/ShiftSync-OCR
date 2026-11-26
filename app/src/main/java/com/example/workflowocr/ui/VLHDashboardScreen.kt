@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import com.example.workflowocr.util.AppLog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -472,7 +473,7 @@ class VlhWorkflowCoordinator(
                 }
 
             } catch (e: Throwable) {
-                android.util.Log.e("VLH_SCAN", "Full VLH Scan extraction failed", e)
+                AppLog.eSafe("VLH_SCAN", "Full VLH Scan extraction failed", e)
                 val errMsg = e.message ?: "Unknown extraction error"
                 withContext(Dispatchers.Main) {
                     Toast.makeText(

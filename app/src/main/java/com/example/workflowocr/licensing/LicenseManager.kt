@@ -4,7 +4,7 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.SystemClock
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.runtime.getValue
@@ -294,7 +294,7 @@ class LicenseManager(
                 writeStateToDisk(initial)
             }
         } catch (e: Exception) {
-            Log.e("LicenseManager", "Failed to load license state", e)
+            AppLog.eSafe("LicenseManager", "Failed to load license state", e)
         } finally {
             isLoaded = true
             loadedDeferred.complete(Unit)
@@ -539,7 +539,7 @@ class LicenseManager(
                 }
             }
         } catch (e: Exception) {
-            Log.e("LicenseManager", "Sign-in network error", e)
+            AppLog.eSafe("LicenseManager", "Sign-in network error", e)
             val msgRes = if (isSslOrClockError(e)) {
                 R.string.license_error_ssl_clock
             } else {
@@ -605,7 +605,7 @@ class LicenseManager(
                 LoginOutcome.Error(errMsg)
             }
         } catch (e: Exception) {
-            Log.e("LicenseManager", "Takeover network error", e)
+            AppLog.eSafe("LicenseManager", "Takeover network error", e)
             val errMsg = if (isSslOrClockError(e)) {
                 getLocalizedString(R.string.license_error_ssl_clock)
             } else {
@@ -696,7 +696,7 @@ class LicenseManager(
                 }
             }
         } catch (e: Exception) {
-            Log.w("LicenseManager", "Online verification failed: ${e.message}")
+            AppLog.wSafe("LicenseManager", "Online verification failed", e) { "Online verification failed: ${e.message}" }
             val msgRes = if (isSslOrClockError(e)) {
                 R.string.license_error_ssl_clock
             } else {
@@ -734,7 +734,9 @@ class LicenseManager(
                     )
                     postJson("${current.serverBaseUrl}/api/v1/logout", payload.toString())
                 } catch (e: Exception) {
-                    Log.w("LicenseManager", "Best-effort logout failed (continuing local wipe): ${e.message}")
+                    AppLog.wSafe("LicenseManager", "Best-effort logout failed (continuing local wipe)", e) {
+                        "Best-effort logout failed (continuing local wipe): ${e.message}"
+                    }
                 }
             }
         }

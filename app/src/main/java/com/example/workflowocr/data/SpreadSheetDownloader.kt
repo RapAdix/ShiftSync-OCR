@@ -2,7 +2,7 @@ package com.example.workflowocr
 
 import java.util.Locale
 
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import java.net.CookieHandler
 import java.net.CookieManager
 import java.net.CookiePolicy
@@ -36,6 +36,7 @@ object SpreadSheetDownloader {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", // .xlsx
         "application/vnd.ms-excel" // .xls
     )
+    private val SAFE_MIME_REGEX = Regex("^[a-z0-9.+-]+/[a-z0-9.+-]+$")
 
     suspend fun downloadSecureWorkbook(rawUserLink: String): Result<Workbook> = withContext(Dispatchers.IO) {
         try {
@@ -56,7 +57,7 @@ object SpreadSheetDownloader {
                 cleanUrl
             }
 
-            Log.d(TAG, "Initiating secure spreadsheet sync pipeline from browser reference node.")
+            AppLog.iSafe(TAG, "Initiating secure spreadsheet sync pipeline from browser reference node.")
 
             var currentUrl = URL(finalDownloadUrl)
             var connection = createBrowserMimicConnection(currentUrl)
@@ -90,6 +91,7 @@ object SpreadSheetDownloader {
             }
 
             if (responseCode != HttpURLConnection.HTTP_OK) {
+                AppLog.eSafe(TAG, "Server returned bad response: HTTP $responseCode")
                 connection.disconnect()
                 return@withContext Result.failure(Exception("Server returned bad response: HTTP $responseCode"))
             }
@@ -97,26 +99,43 @@ object SpreadSheetDownloader {
             // Check file size before streaming into RAM
             val contentLength = connection.contentLengthLong
             if (contentLength > MAX_ALLOWED_FILE_SIZE) {
-                Log.e(TAG, "Aborted! Target file size exceeds safety limits ($contentLength bytes).")
+                AppLog.eSafe(TAG, "Aborted! Target file size exceeds safety limits.") {
+                    "Aborted! Target file size exceeds safety limits ($contentLength bytes)."
+                }
                 connection.disconnect()
                 return@withContext Result.failure(SecurityException("Aborted! Target file size exceeds safety limits."))
             }
 
             val contentType = connection.contentType?.split(";")?.get(0)?.trim()?.lowercase()
             if (contentType !in VALID_EXCEL_TYPES && contentType != "application/octet-stream") {
+                val safeMime = when {
+                    contentType == null -> "null"
+                    contentType.length <= 64 && SAFE_MIME_REGEX.matches(contentType) -> contentType
+                    else -> "invalid-mime"
+                }
+                AppLog.eSafe(TAG, "Aborted! Unexpected file structure MIME layout ($safeMime).") {
+                    "Aborted! Unexpected file structure MIME layout: $contentType"
+                }
                 connection.disconnect()
-                return@withContext Result.failure(SecurityException("Aborted! Unexpected file structure MIME layout: $contentType"))
+                return@withContext Result.failure(
+                    SecurityException(
+                        if (BuildConfig.DEBUG) "Aborted! Unexpected file structure MIME layout: $contentType"
+                        else "Aborted! Unexpected file structure MIME layout."
+                    )
+                )
             }
 
             // Stream raw byte chunks smoothly into memory allocation blocks
             connection.inputStream.use { stream ->
                 val workbook = WorkbookFactory.create(stream)
-                Log.d(TAG, "Workbook byte streams mapped into Apache POI memory frameworks successfully.")
+                AppLog.iSafe(TAG, "Workbook byte streams mapped into Apache POI memory frameworks successfully.")
                 return@withContext Result.success(workbook)
             }
 
         } catch (e: Exception) {
-            Log.e(TAG, "Fail-safe intercepted data pipeline error context: ${e.localizedMessage}", e)
+            AppLog.eSafe(TAG, "Fail-safe intercepted data pipeline error", e) {
+                "Fail-safe intercepted data pipeline error context: ${e.localizedMessage}"
+            }
             return@withContext Result.failure(e)
         }
     }
@@ -149,7 +168,9 @@ object SpreadSheetDownloader {
 
             val sheet = workbook.getSheet(formattedTabName)
             if (sheet == null) {
-                Log.e(TAG, "Excel Tab '$formattedTabName' not found in workbook.")
+                AppLog.eSafe(TAG, "Excel Tab not found in workbook.") {
+                    "Excel Tab '$formattedTabName' not found in workbook."
+                }
                 return@withContext ProjectionResult.Failure.DateTabNotFound(formattedTabName)
             }
 
@@ -195,7 +216,9 @@ object SpreadSheetDownloader {
 
             return@withContext ProjectionResult.Success(rawProjectionList)
         } catch (e: Exception) {
-            Log.e(TAG, "Error extracting projection sequence: ${e.localizedMessage}")
+            AppLog.eSafe(TAG, "Error extracting projection sequence", e) {
+                "Error extracting projection sequence: ${e.localizedMessage}"
+            }
             return@withContext ProjectionResult.Failure.Unknown(e.localizedMessage ?: "Extraction Error")
         }
     }
@@ -214,7 +237,9 @@ object SpreadSheetDownloader {
                 outcome
             },
             onFailure = { error ->
-                Log.e(TAG, "Failed downloading workbook for sequence: ${error.localizedMessage}")
+                AppLog.eSafe(TAG, "Failed downloading workbook for sequence", error) {
+                    "Failed downloading workbook for sequence: ${error.localizedMessage}"
+                }
                 when (error) {
                     is IllegalArgumentException -> ProjectionResult.Failure.InvalidUrl
                     is SecurityException -> {
@@ -272,7 +297,7 @@ object SpreadSheetDownloader {
 
             result
         } catch (e: Exception) {
-            e.printStackTrace()
+            AppLog.eSafe(TAG, "Unhandled runtime error fetching and saving projection", e)
             ProjectionResult.Failure.Unknown(e.localizedMessage ?: "Unhandled Runtime Error")
         }
     }
@@ -293,7 +318,7 @@ object SpreadSheetDownloader {
                 val workbookResult = downloadSecureWorkbook(sourceUrl)
 
                 val workbook = workbookResult.getOrElse { exception ->
-                    Log.e("Downloader", "Secure download pipeline rejected workbook access", exception)
+                    AppLog.eSafe("Downloader", "Secure download pipeline rejected workbook access", exception)
                     return@withContext ProjectionResult.Failure.Unknown(
                         exception.localizedMessage ?: "Secure Network Download Error"
                     )
@@ -357,13 +382,13 @@ object SpreadSheetDownloader {
                 }
 
                 workbook.close()
-                Log.d("Downloader", "Batch processing finished. Saved $savedCount operational documents.")
+                AppLog.iSafe("Downloader", "Batch processing finished. Saved $savedCount operational documents.")
 
                 // Satisfies your explicit List<Int?> Success type contract safely
                 ProjectionResult.Success(emptyList())
 
             } catch (e: Exception) {
-                e.printStackTrace()
+                AppLog.eSafe("Downloader", "Batch download failed", e)
                 ProjectionResult.Failure.Unknown(e.localizedMessage ?: "Batch Download Failure")
             }
         }

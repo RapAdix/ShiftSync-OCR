@@ -6,7 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import androidx.core.content.FileProvider
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -48,11 +48,11 @@ class StorageManager(private val context: Context) {
         // Clean up outdated tracking data instantly upon manager initialization
         try {
             val cleanup = cleanStoredSchedules(getDataDir(), PROCESSOR_ROW_FILE_NAME, PROJECTION_FILE_NAME)
-            Log.i("StorageCleanup", "Removed ${cleanup.filesRemoved} loose files and ${cleanup.foldersRemoved} broken folders; failures=${cleanup.failures}")
+            AppLog.iSafe("StorageCleanup", "Removed ${cleanup.filesRemoved} loose files and ${cleanup.foldersRemoved} broken folders; failures=${cleanup.failures}")
             purgeExpiredSensitiveData()
             purgeTempCameraCache()
         } catch (e: Exception) {
-            Log.e("Storage", "Initialization data purge failed", e)
+            AppLog.eSafe("Storage", "Initialization data purge failed", e)
         }
     }
 
@@ -133,7 +133,7 @@ class StorageManager(private val context: Context) {
 
     fun saveRowsToDisk(rows: Map<String, ProcessorRow>, subDir: String?) {
         if (subDir.isNullOrBlank()) {
-            Log.d("Storage", "Save aborted: subDir is null or blank.")
+            AppLog.wSafe("Storage", "Save aborted: subDir is null or blank.")
             return
         }
 
@@ -145,7 +145,7 @@ class StorageManager(private val context: Context) {
             val jsonString = json.encodeToString(rows.values.toList())
             file.writeText(jsonString)
         } catch (e: Exception) {
-            Log.e("Storage", "Error saving rows to $subDir", e)
+            AppLog.eSafe("Storage", "Error saving rows", e) { "Error saving rows to $subDir" }
         }
     }
 
@@ -197,7 +197,9 @@ class StorageManager(private val context: Context) {
                         Files.delete(entry.toPath())
                     }
                 } catch (e: Exception) {
-                    Log.e("Storage", "Failed to delete entry during rollback to demo: ${entry.name}", e)
+                    AppLog.eSafe("Storage", "Failed to delete entry during rollback to demo", e) {
+                        "Failed to delete entry during rollback to demo: ${entry.name}"
+                    }
                 }
             }
         }
@@ -230,11 +232,11 @@ class StorageManager(private val context: Context) {
                     if (file.delete()) removed++
                 }
             } catch (e: Exception) {
-                Log.w("StorageCleanup", "Failed to delete cache file: ${file.name}", e)
+                AppLog.wSafe("StorageCleanup", "Failed to delete cache file", e) { "Failed to delete cache file: ${file.name}" }
             }
         }
         if (removed > 0) {
-            Log.i("StorageCleanup", "Purged $removed leftover temporary camera scan files from cache.")
+            AppLog.iSafe("StorageCleanup", "Purged $removed leftover temporary camera scan files from cache.")
         }
     }
 
@@ -260,7 +262,7 @@ class StorageManager(private val context: Context) {
 
             // 4. Combined Evaluation Loop Core Execution
             if (isOlderThanYesterday || isMoreThanMonthInFuture) {
-                Log.d("StorageCleanup", "Purging expired data directory footprint: $dateStr (Resolved as: $bestFitTrueDate)")
+                AppLog.iSafe("StorageCleanup", "Purging expired data directory") { "Purging expired data directory footprint: $dateStr (Resolved as: $bestFitTrueDate)" }
                 deleteDirectoryRecursively(getDataDir(), dateStr)
             }
         }
@@ -277,7 +279,7 @@ class StorageManager(private val context: Context) {
 
     fun saveProjectionToDisk(projectionData: DayProjectionData, subDir: String?) {
         if (subDir.isNullOrBlank()) {
-            Log.d("Storage", "Save projection aborted: subDir is null or blank.")
+            AppLog.wSafe("Storage", "Save projection aborted: subDir is null or blank.")
             return
         }
 
@@ -288,9 +290,9 @@ class StorageManager(private val context: Context) {
             val file = getProjectionFile(subDir)
             val jsonString = json.encodeToString(projectionData)
             file.writeText(jsonString)
-            Log.d("Storage", "Projection data written successfully for date: $subDir")
+            AppLog.iSafe("Storage", "Projection data written successfully") { "Projection data written successfully for date: $subDir" }
         } catch (e: Exception) {
-            Log.e("Storage", "Error saving projection to $subDir", e)
+            AppLog.eSafe("Storage", "Error saving projection", e) { "Error saving projection to $subDir" }
         }
     }
 
@@ -302,7 +304,9 @@ class StorageManager(private val context: Context) {
         return try {
             json.decodeFromString<DayProjectionData>(file.readText())
         } catch (e: Exception) {
-            Log.e("Storage", "Error parsing projection data for $subDir, returning fallback", e)
+            AppLog.eSafe("Storage", "Error parsing projection data, returning fallback", e) {
+                "Error parsing projection data for $subDir, returning fallback"
+            }
             DayProjectionData(isWeekend = false)
         }
     }
@@ -336,11 +340,13 @@ class StorageManager(private val context: Context) {
                         val projectionData = json.decodeFromString<DayProjectionData>(fileContent)
                         fetchedData[dateKey] = projectionData
                     } catch (e: Exception) {
-                        Log.e("Storage", "Failed to prefetch projection properties for: ${file.path}", e)
+                        AppLog.eSafe("Storage", "Failed to prefetch projection properties", e) {
+                            "Failed to prefetch projection properties for: ${file.path}"
+                        }
                     }
                 }
         } catch (e: Exception) {
-            Log.e("Storage", "Fatal error running structural prefetch routine", e)
+            AppLog.eSafe("Storage", "Fatal error running structural prefetch routine", e)
         }
         return fetchedData
     }
@@ -473,7 +479,7 @@ class StorageManager(private val context: Context) {
             crop.recycle()
             file.absolutePath
         } catch (e: Exception) {
-            Log.e("CROP_DEBUG", "Save failed for $fileName: ${e.message}", e)
+            AppLog.eSafe("CROP_DEBUG", "Save failed", e) { "Save failed for $fileName: ${e.message}" }
             null
         }
     }
@@ -592,12 +598,12 @@ class StorageManager(private val context: Context) {
             // Read the file bytes inside .use {} so the underlying ContentResolver / FileProvider
             // file descriptor is guaranteed to be 100% closed before deleteTempImageUri runs.
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: throw IOException("Unable to open input stream for URI: $uri")
+                ?: throw IOException(if (BuildConfig.DEBUG) "Unable to open input stream for URI: $uri" else "Unable to open input stream for URI")
 
             return if (Build.VERSION.SDK_INT < 28) {
                 val options = BitmapFactory.Options().apply { inMutable = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-                    ?: throw IOException("Failed to decode bitmap from URI: $uri")
+                    ?: throw IOException(if (BuildConfig.DEBUG) "Failed to decode bitmap from URI: $uri" else "Failed to decode bitmap from URI")
             } else {
                 val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
                 ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
@@ -619,12 +625,16 @@ class StorageManager(private val context: Context) {
                     }
                 }
             } catch (e: Exception) {
-                Log.w("Storage", "Failed to delete temp image file from cache: ${e.message}")
+                AppLog.wSafe("Storage", "Failed to delete temp image file from cache", e) {
+                    "Failed to delete temp image file from cache: ${e.message}"
+                }
             }
             try {
                 context.contentResolver.delete(uri, null, null)
             } catch (e: Exception) {
-                Log.w("Storage", "Failed to delete temp image URI via ContentResolver: $uri", e)
+                AppLog.wSafe("Storage", "Failed to delete temp image URI via ContentResolver", e) {
+                    "Failed to delete temp image URI via ContentResolver: $uri"
+                }
             }
         }
     }

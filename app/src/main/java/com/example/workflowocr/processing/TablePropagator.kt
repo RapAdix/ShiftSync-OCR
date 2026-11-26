@@ -1,6 +1,6 @@
 package com.example.workflowocr
 
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import org.opencv.core.Point
 import kotlin.math.abs
 import kotlin.math.sqrt
@@ -19,7 +19,7 @@ object TablePropagator {
         val rows = sortedHorizontalLines.size
         val cols = sortedVerticalLines.size
         if (rows == 0 || cols == 0) {
-            Log.w("DEBUG", "Table propagation impossible, rows:$rows, cols:$cols")
+            AppLog.wSafe("TablePropagator", "Table propagation impossible, rows:$rows, cols:$cols")
             return emptyArray()
         }
 

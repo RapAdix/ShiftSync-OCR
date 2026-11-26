@@ -1,7 +1,7 @@
 package com.example.workflowocr
 
-import android.util.Log
 import com.example.workflowocr.TableDetector.TableCell
+import com.example.workflowocr.util.AppLog
 import kotlinx.serialization.Serializable
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -41,14 +41,14 @@ object CellAnalyzer {
             val (isCrossed, _) = detectPenCrossing(crossingThresh, cells[row][settings.timeStartCol])
             startTimeCrossed[row] = isCrossed
             if (isCrossed)
-                Log.d("DEBUG", "Row: $row, col: ${settings.timeStartCol} has a crossing over time")
+                AppLog.d("DEBUG") { "Row: $row, col: ${settings.timeStartCol} has a crossing over time" }
         }
         val endTimeCrossed = Array(cells.size) {false}
         for (row in cells.indices) {
             val (isCrossed, _) = detectPenCrossing(crossingThresh, cells[row][settings.timeEndCol])
             endTimeCrossed[row] = isCrossed
             if (isCrossed)
-                Log.d("DEBUG", "Row: $row, col: ${settings.timeEndCol} has a crossing over time")
+                AppLog.d("DEBUG") { "Row: $row, col: ${settings.timeEndCol} has a crossing over time" }
         }
 
         val analysis = penCoverage.mapIndexed { i, coverage ->

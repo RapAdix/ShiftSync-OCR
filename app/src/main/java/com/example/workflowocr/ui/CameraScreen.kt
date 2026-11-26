@@ -1,8 +1,8 @@
 package com.example.workflowocr
 
 import android.graphics.Bitmap
-import android.util.Log
 import android.util.Rational
+import com.example.workflowocr.util.AppLog
 import androidx.activity.compose.BackHandler
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageCapture
@@ -158,7 +158,7 @@ fun CameraScreen(
                         boundUseCases.add(preview)
                         boundUseCases.add(imageCapture!!)
                     } catch (exc: Exception) {
-                        Log.e("CameraZoneOverlay", "Use case binding failed", exc)
+                        AppLog.eSafe("CameraZoneOverlay", "Use case binding failed", exc)
                     }
                 }, ContextCompat.getMainExecutor(context))
             }
@@ -293,7 +293,7 @@ fun CameraScreen(
                                                 isProcessing = false
                                             }
                                         } catch (e: Exception) {
-                                            Log.e("CameraZoneOverlay", "Crop-then-rotate transformation sequence failed", e)
+                                            AppLog.eSafe("CameraZoneOverlay", "Crop-then-rotate transformation sequence failed", e)
                                             isProcessing = false
                                         } finally {
                                             // Essential to prevent memory leakage
@@ -303,7 +303,7 @@ fun CameraScreen(
 
                                     override fun onError(exception: ImageCaptureException) {
                                         if (!isCameraActive) return
-                                        Log.e("CameraZoneOverlay", "Photo capture failed", exception)
+                                        AppLog.eSafe("CameraZoneOverlay", "Photo capture failed", exception)
                                         isProcessing = false // Reset button on failure
                                     }
                                 }

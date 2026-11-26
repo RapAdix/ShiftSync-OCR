@@ -1,7 +1,7 @@
 package com.example.workflowocr
 
 import android.graphics.Bitmap
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import org.opencv.android.Utils
 import org.opencv.core.Core
 import org.opencv.core.Mat
@@ -68,8 +68,8 @@ object ImageProcessor {
             Imgproc.THRESH_BINARY_INV,
             55, 8.0
         )
-        Log.d("DEBUG", ">> thresh size = ${thresh.rows()} x ${thresh.cols()}")
-        Log.d("DEBUG", "thresh nonZero = ${Core.countNonZero(thresh)}")
+        AppLog.iSafe("ImageProcessor", ">> thresh size = ${thresh.rows()} x ${thresh.cols()}")
+        AppLog.iSafe("ImageProcessor", "thresh nonZero = ${Core.countNonZero(thresh)}")
 
         Core.bitwise_and(thresh, validMask, thresh)
 
@@ -127,7 +127,7 @@ object ImageProcessor {
 
     /** Convert an Android Bitmap -> OpenCV grayscale Mat */
     fun bitmapToGrayMat(bitmap: Bitmap): Mat {
-        Log.d("DEBUG", "bitmapToGrayMat size before: ${bitmap.width} width, ${bitmap.height} height")
+        AppLog.iSafe("ImageProcessor", "bitmapToGrayMat size before: ${bitmap.width} width, ${bitmap.height} height")
         val rgba = Mat()
         Utils.bitmapToMat(bitmap, rgba)
 
@@ -144,7 +144,7 @@ object ImageProcessor {
             // Bitmap is 4 channels (RGBA)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
         }
-        Log.d("DEBUG", "bitmapToGrayMat size after: ${gray.width()} width, ${gray.height()} height, ${gray.rows()} rows, ${gray.cols()} cols")
+        AppLog.iSafe("ImageProcessor", "bitmapToGrayMat size after: ${gray.width()} width, ${gray.height()} height, ${gray.rows()} rows, ${gray.cols()} cols")
 
         rgba.release()
         return gray
@@ -154,7 +154,7 @@ object ImageProcessor {
     fun matToBitmap(mat: Mat): Bitmap {
         // Null or empty Mat? — return safe 1×1 bitmap
         if (mat.empty() || mat.cols() <= 0 || mat.rows() <= 0) {
-            Log.d("DEBUG", "matToBitmap: mat is empty")
+            AppLog.wSafe("ImageProcessor", "matToBitmap: mat is empty")
             return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         }
 

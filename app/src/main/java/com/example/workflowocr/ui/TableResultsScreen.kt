@@ -4,7 +4,7 @@ import java.util.Locale
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -285,7 +285,7 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                 val paths = rowPaths[row] ?: emptyMap()
 
                 val existingRow = extractedRows[id]
-                Log.d("DEBUG", "ROW: $row, name: ${table[row][settings.nameCol]}, start: ${table[row][settings.timeStartCol]}, finish: ${table[row][settings.timeEndCol]}, existed:${existingRow != null}")
+                AppLog.d("DEBUG") { "ROW: $row, name: ${table[row][settings.nameCol]}, start: ${table[row][settings.timeStartCol]}, finish: ${table[row][settings.timeEndCol]}, existed:${existingRow != null}" }
 
                 if (existingRow != null) {
                     val namePath = StorageManager.rotateFile(existingRow.nameSnippetPath, paths["name"])
@@ -394,7 +394,7 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                     file.delete()
                 }
             } catch (e: Exception) {
-                Log.w("StorageManager", "Failed to delete snippet file: $path", e)
+                AppLog.wSafe("StorageManager", "Failed to delete snippet file", e) { "Failed to delete snippet file: $path" }
             }
         }
 

@@ -2,7 +2,7 @@ package com.example.workflowocr
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -210,7 +210,7 @@ object TextProcessor {
             recognizer.process(inputImage)
                 .addOnSuccessListener { cont.resume(it) {} }
                 .addOnFailureListener { error ->
-                    Log.e("TextProcessor", "OCR processing failed", error)
+                    AppLog.eSafe("TextProcessor", "OCR processing failed", error)
                     cont.resume(null) {}
                 }
         }
@@ -276,7 +276,7 @@ object TextProcessor {
             recognizer.process(inputImage)
                 .addOnSuccessListener { textStructure -> cont.resume(textStructure) { } }
                 .addOnFailureListener { e ->
-                    Log.e("TextProcessor", "OCR Processing crashed", e)
+                    AppLog.eSafe("TextProcessor", "OCR Processing crashed", e)
                     cont.resume(null) { }
                 }
         }
@@ -285,7 +285,7 @@ object TextProcessor {
             croppedColumn.recycle()
         }
         if (visionText == null || visionText.textBlocks.isEmpty()) {
-            Log.d("DEBUG", "extractAndExtrapolateIntRows: visionText is empty, exiting early")
+            AppLog.wSafe("TextProcessor", "extractAndExtrapolateIntRows: visionText is empty, exiting early")
             return@withContext emptyList()
         }
 
@@ -323,11 +323,11 @@ object TextProcessor {
         val medianRowStrideHeight = if (distances.isNotEmpty()) {
             distances.sorted()[distances.size / 2]
         } else {
-            Log.d("TextProcessor", "Cannot extrapolate IntRows because there is only one number in the whole column")
+            AppLog.wSafe("TextProcessor", "Cannot extrapolate IntRows because there is only one number in the whole column")
             return@withContext List(1) {sortedDetections[0].value}
         }
 
-        Log.d("DEBUG", "Calculated Median Row Stride Height: $medianRowStrideHeight px")
+        AppLog.iSafe("TextProcessor", "Calculated Median Row Stride Height: $medianRowStrideHeight px")
 
         // Filling Part One: Calculate how many missing 0s fit between top of image (Y=0) and first detected item
         val firstDetection = sortedDetections.first()
@@ -368,7 +368,7 @@ object TextProcessor {
             expectedVirtualY = currentDetection.centerY + medianRowStrideHeight
         }
 
-        Log.d("DEBUG", "Final Processed Column List: $finalExtrapolatedRows")
+        AppLog.d("DEBUG") { "Final Processed Column List: $finalExtrapolatedRows" }
         return@withContext finalExtrapolatedRows
     }
 
@@ -471,7 +471,7 @@ object TextProcessor {
         settings: TableLayout
     ): String = withContext(Dispatchers.IO) {
         if (cells.isEmpty() || cells[0].size <= 4) {
-            Log.w("DEBUG", "determineDate: Date detection impossible. cells array is (nearly) empty")
+            AppLog.wSafe("TextProcessor", "determineDate: Date detection impossible. cells array is (nearly) empty")
             throw CouldNotDetermineDateException("Cells array is empty")
         }
         val matrix = Matrix().apply { postScale(2f, 2f) } // 2x Zoom
@@ -555,7 +555,9 @@ object TextProcessor {
             }
 
             // Neither is a valid date (e.g. "329" -> 32-9 is impossible, 3-29 is impossible)
-            else -> throw CouldNotDetermineDateException("Ambiguous 3-digit date $winner is invalid as both DD-M and D-MM scenarios.")
+            else -> throw CouldNotDetermineDateException(
+                "Ambiguous 3-digit date $winner is invalid as both DD-M and D-MM scenarios."
+            )
         }
     }
 }

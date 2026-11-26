@@ -2,7 +2,7 @@ package com.example.workflowocr
 
 import java.util.Locale
 
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
@@ -72,7 +72,7 @@ object TimeUtils {
         // Find which absolute year choice is closest to today's real target timeframe
         return listOf(relativePastYearDate, parsedDateInCurrentYear, relativeFutureYearDate)
             .minByOrNull { abs(ChronoUnit.DAYS.between(currentLocalDate, it)) } ?: run {
-            Log.d("Storage", "purgeExpiredSensitiveData: bestFitTrueDate is null for $dateStr")
+            AppLog.wSafe("Storage", "purgeExpiredSensitiveData: bestFitTrueDate is null") { "purgeExpiredSensitiveData: bestFitTrueDate is null for $dateStr" }
             parsedDateInCurrentYear
         }
     }

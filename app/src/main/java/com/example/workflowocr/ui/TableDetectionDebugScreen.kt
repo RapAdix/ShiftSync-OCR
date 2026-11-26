@@ -1,7 +1,7 @@
 package com.example.workflowocr
 
 import android.graphics.Bitmap
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -73,17 +73,17 @@ fun TableDetectionDebugScreen(originalBitmap: Bitmap) {
                             deskewMat = TableDetector.deskewGrayMat(grayMat) ?: grayMat
 
                             val detection = TableDetector.detectTableCellsByLines(deskewMat, settings)
-                            Log.d("DEBUG", "detectTableCells exited")
+                            AppLog.d("DEBUG") { "detectTableCells exited" }
 
                             // 2. Prepare Bitmaps for UI
                             val threshBmp = ImageProcessor.matToBitmap(detection.thresh)
-                            Log.d("DEBUG", "threshBmp matToBitmap preparations finished")
+                            AppLog.d("DEBUG") { "threshBmp matToBitmap preparations finished" }
                             val maskBmp = ImageProcessor.matToBitmap(detection.mask)
-                            Log.d("DEBUG", "maskBmp matToBitmap preparations finished")
+                            AppLog.d("DEBUG") { "maskBmp matToBitmap preparations finished" }
                             val linesBmp = ImageProcessor.matToBitmap(detection.lines)
-                            Log.d("DEBUG", "linesBmp matToBitmap preparations finished")
+                            AppLog.d("DEBUG") { "linesBmp matToBitmap preparations finished" }
 //                            val deskewedBmp = ImageProcessor.matToBitmap(detection.gray)
-//                            Log.d("DEBUG", "matToBitmaps preparations finished")
+//                            AppLog.d("DEBUG") { "matToBitmaps preparations finished" }
 //                            object {
 //                                val boxed = null
 //                                val cells = detection.cells
@@ -109,7 +109,7 @@ fun TableDetectionDebugScreen(originalBitmap: Bitmap) {
                                 for (col in listOf(settings.timeStartCol, settings.timeEndCol)) {
                                     val (isCrossed, points) = CellAnalyzer.detectPenCrossing(crossingThresh, detection.cells[row][col])
                                     if (isCrossed)
-                                        Log.d("DEBUG", "Row: $row, col: $col has a crossing over time")
+                                        AppLog.d("DEBUG") { "Row: $row, col: $col has a crossing over time" }
                                     val marginMat = MatOfPoint(*points)
                                     Imgproc.polylines(marginsDrawn, listOf(marginMat), true, red, 2)
                                     marginMat.release()
@@ -151,7 +151,7 @@ fun TableDetectionDebugScreen(originalBitmap: Bitmap) {
                             }
                         }
                     }
-                    Log.d("DEBUG", "summarized 'results' object obtained, memory released")
+                    AppLog.d("DEBUG") { "summarized 'results' object obtained, memory released" }
 
                     // Update all UI state variables at once on the Main thread
                     threshBitmap = results.thresh.scaleForPreview()
@@ -159,14 +159,16 @@ fun TableDetectionDebugScreen(originalBitmap: Bitmap) {
                     linesBitmap = results.lines.scaleForPreview()
                     displayedBitmap = results.boxed.scaleForPreview()
 
-                    logText = withContext(Dispatchers.Default) {
+                    val rawTextGrid = withContext(Dispatchers.Default) {
                         // OCR (Text Extraction)
-                        val rawTextGrid = TextProcessor.extractTextFromColumns(
+                        TextProcessor.extractTextFromColumns(
                             results.cells,
                             results.deskewedBmp,
                             listOf(settings.nameCol, settings.timeStartCol, settings.timeEndCol)
                         )
+                    }
 
+                    AppLog.d("DEBUG") {
                         // Build Log Text
                         val logBuilder = StringBuilder()
                         rawTextGrid.forEachIndexed { r, row ->
@@ -176,9 +178,10 @@ fun TableDetectionDebugScreen(originalBitmap: Bitmap) {
                             }
                             logBuilder.append("\n")
                         }
-                        logBuilder.toString()
+                        val built = logBuilder.toString()
+                        logText = built
+                        built
                     }
-                    Log.d("DEBUG", logText)
                 }
             }) {
             Text(stringResource(R.string.debug_run_table_detection_ocr))

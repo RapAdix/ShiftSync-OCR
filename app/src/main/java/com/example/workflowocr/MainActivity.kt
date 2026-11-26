@@ -6,8 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
-import android.util.Log
 import android.widget.Toast
+import com.example.workflowocr.util.AppLog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -138,7 +138,7 @@ class MainActivity : AppCompatActivity() {
         // OpenCV Initialization
         System.loadLibrary("opencv_java4")
         if (!org.opencv.android.OpenCVLoader.initDebug()) {
-            Log.e("OpenCV", "Failed to load OpenCV")
+            AppLog.eSafe("OpenCV", "Failed to load OpenCV")
         }
 
         val originalBitmap = BitmapFactory.decodeResource(resources, R.drawable.secret_sample_7_nodpi)

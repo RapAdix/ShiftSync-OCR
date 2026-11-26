@@ -1,6 +1,6 @@
 package com.example.workflowocr
 
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import org.opencv.core.Mat
 import org.opencv.core.Point
 import org.opencv.imgproc.Imgproc
@@ -186,10 +186,10 @@ object LineDetector {
                     // Log suspicious extension patterns for debugging/inspection
                     when (relation) {
                         OverlapType.OVERLAP_DIVERGENCE -> {
-                            Log.w("LineDetector", "⚠️ [OVERLAP_DIVERGENCE] Lines overlap partially but drift off-axis! ")
+                            AppLog.wDebug("LineDetector") { "⚠️ [OVERLAP_DIVERGENCE] Lines overlap partially but drift off-axis! " }
                         }
                         OverlapType.MUTUAL_EXTENSION -> {
-                            Log.w("LineDetector", "⚠️ [MUTUAL_EXTENSION] Lines overlap in middle but extend in opposite directions! Candidate length: ${candidate.length}, Existing length: ${existing.length}")
+                            AppLog.wDebug("LineDetector") { "⚠️ [MUTUAL_EXTENSION] Lines overlap in middle but extend in opposite directions! Candidate length: ${candidate.length}, Existing length: ${existing.length}" }
                         }
                         else -> { /* CONTAINED or ONE_ENDED_EXTENSION — completely expected */ }
                     }

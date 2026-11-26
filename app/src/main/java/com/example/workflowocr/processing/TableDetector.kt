@@ -1,6 +1,6 @@
 package com.example.workflowocr
 
-import android.util.Log
+import com.example.workflowocr.util.AppLog
 import org.opencv.core.Core
 import org.opencv.core.CvType
 import org.opencv.core.Mat
@@ -210,15 +210,15 @@ object TableDetector {
         var extendedHorizontal = rawHorizontalLines.map { it.extendEndpoints(extensionPx) }
         var extendedVertical = rawVerticalLines.map {it.extendEndpoints(extensionPx) }
 
-        Log.d("DEBUG", "counted ${extendedHorizontal.size} potential rows")
-        Log.d("DEBUG", "counted ${extendedVertical.size} potential cols")
+        AppLog.iSafe("TableDetector", "counted ${extendedHorizontal.size} potential rows")
+        AppLog.iSafe("TableDetector", "counted ${extendedVertical.size} potential cols")
 
         // Initial density filtering
         val filteredHorizontal = filterLinesByIntersections(linesToFilter = extendedHorizontal, opposingLines = extendedVertical, targetCount = -1)
         val filteredVertical = filterLinesByIntersections(linesToFilter = extendedVertical, opposingLines = extendedHorizontal, targetCount = -1)
 
-        Log.d("DEBUG", "filteredHorizontal ${filteredHorizontal.size} potential rows")
-        Log.d("DEBUG", "filteredVertical ${filteredVertical.size} potential cols")
+        AppLog.d("DEBUG") { "filteredHorizontal ${filteredHorizontal.size} potential rows" }
+        AppLog.d("DEBUG") { "filteredVertical ${filteredVertical.size} potential cols" }
 
         // Track cumulative rotations
         var rotations = 0
@@ -226,7 +226,7 @@ object TableDetector {
 
         // 1. Orientation check (90° CCW rotation if lying on side)
         if (isLayingOnSide(filteredHorizontal, filteredVertical)) {
-            Log.d("DEBUG", "Rotating 90 degrees CCW.")
+            AppLog.iSafe("TableDetector", "Rotating 90 degrees CCW.")
 
             val imgWidth = gray.cols()
             val rotatedH = extendedHorizontal.map { it.rotate90CounterClockwise(imgWidth) }
@@ -244,15 +244,15 @@ object TableDetector {
         var validHorizontal = filterLinesByIntersections(extendedHorizontal, extendedVertical, targetCount = -1)
         var validVertical = filterLinesByIntersections(extendedVertical, extendedHorizontal, targetCount = expectedVerticalLines)
 
-        Log.d("DEBUG", "validHorizontal ${validHorizontal.size} potential rows")
-        Log.d("DEBUG", "validVertical ${validVertical.size} potential cols")
+        AppLog.iSafe("TableDetector", "validHorizontal ${validHorizontal.size} potential rows")
+        AppLog.iSafe("TableDetector", "validVertical ${validVertical.size} potential cols")
 
         // 2. Header presence check & 180° rotation fallback
         try {
             checkHeaderRowPresence(validHorizontal, headerRowHeightMultiplier)
         } catch (error: TableGridException) {
             if (error.reason != TableGridException.Reason.MISSING_TOP_ROW) throw error
-            Log.d("DEBUG", "Couldn't detect top header row. Rotating by 180 degrees.")
+            AppLog.iSafe("TableDetector", "Couldn't detect top header row. Rotating by 180 degrees.")
 
             val imgWidth = gray.cols()
             val imgHeight = gray.rows()
@@ -271,7 +271,7 @@ object TableDetector {
                 checkHeaderRowPresence(validHorizontal, headerRowHeightMultiplier)
             } catch (e: TableGridException) {
                 if (e.reason != TableGridException.Reason.MISSING_TOP_ROW) throw e
-                Log.d("DEBUG", "Error: Couldn't detect top header row even after 180° rotation!")
+                AppLog.eSafe("TableDetector", "Couldn't detect top header row even after 180° rotation")
                 structuralException = e
             }
         }
@@ -321,7 +321,7 @@ object TableDetector {
             )
         }
 
-        Log.d("DEBUG", "Found ${cells.size} cell rows and ${if (cells.isEmpty()) 0 else cells[0].size} cell cols")
+        AppLog.iSafe("TableDetector", "Found ${cells.size} cell rows and ${if (cells.isEmpty()) 0 else cells[0].size} cell cols")
 
         // Rotate source Mats to match the cumulative rotations performed (90° CCW or 180°)
         if (rotations % 4 != 0) {
@@ -491,7 +491,7 @@ object TableDetector {
 
         if (medianRowHeight == null || medianColWidth == null) return false
 
-        Log.d("DEBUG", "Orientation check: medianColWidth=$medianColWidth, medianRowHeight=$medianRowHeight")
+        AppLog.iSafe("TableDetector", "Orientation check: medianColWidth=$medianColWidth, medianRowHeight=$medianRowHeight")
 
         // Usually, Column Width > Row Height in standard landscape cells.
         // We use a small threshold (1.2) to ensure it's a clear rotation, not just a square cell.
@@ -605,10 +605,10 @@ object TableDetector {
         val isTopHeaderPresent = firstGap >= (expectedTallRowHeight - tallRowErrorMargin) && firstGap <= (expectedTallRowHeight + tallRowErrorMargin)
 
         if (!isTopHeaderPresent) {
-            Log.w("DEBUG", "Header check failed: Top gap (${firstGap.toInt()} px) < expected header (${expectedTallRowHeight.toInt()} px).")
+            AppLog.wSafe("TableDetector", "Header check failed: Top gap (${firstGap.toInt()} px) < expected header (${expectedTallRowHeight.toInt()} px).")
             throw TableGridException(TableGridException.Reason.MISSING_TOP_ROW)
         } else {
-            Log.d("DEBUG", "Header check passed: Top gap = ${firstGap.toInt()} px (Expected ~ ${expectedTallRowHeight.toInt()} px)")
+            AppLog.iSafe("TableDetector", "Header check passed: Top gap = ${firstGap.toInt()} px (Expected ~ ${expectedTallRowHeight.toInt()} px)")
         }
     }
 
@@ -693,7 +693,7 @@ object TableDetector {
 
             return deskewed
         }
-        Log.d("ERROR", "Deskewing the image failed")
+        AppLog.eSafe("TableDetector", "Deskewing the image failed")
         return null
     }
 
