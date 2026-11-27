@@ -7,6 +7,16 @@
     <string name="settings_tab_workflow">Workflow</string>
     <string name="settings_tab_sync">Sync</string>
     <string name="settings_tab_layout">Layout</string>
+    <string name="settings_tab_diagnostics">Diagnostics</string>
+    <string name="settings_diagnostics_title">Production Diagnostics</string>
+    <string name="settings_diagnostics_description">Share anonymized technical logs and crash reports via Bluetooth, Quick Share, or email. No photos, OCR text, or employee names are included.</string>
+    <string name="settings_diagnostics_status_no_crash">Saved logs: %1$d KB • No crashes recorded</string>
+    <string name="settings_diagnostics_status_with_crash">Saved logs: %1$d KB • Crash report available</string>
+    <string name="settings_diagnostics_share_button">Share Diagnostics</string>
+    <string name="settings_diagnostics_chooser_title">Share ShiftSync Diagnostics</string>
+    <string name="settings_diagnostics_clear_button">Clear Logs</string>
+    <string name="settings_diagnostics_cleared_toast">Diagnostic logs cleared</string>
+    <string name="settings_diagnostics_share_error">Could not share diagnostic logs</string>
     <string name="settings_language_english" translatable="false">English</string>
     <string name="settings_language_polish" translatable="false">Polski</string>
     <string name="settings_workplace_shift_timings">Workplace Shifts Timings</string>

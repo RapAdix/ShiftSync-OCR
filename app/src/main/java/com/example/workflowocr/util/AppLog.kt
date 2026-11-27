@@ -32,6 +32,7 @@ object AppLog {
         safeMessage: String,
         debugMessage: () -> String = { safeMessage }
     ) {
+        DiagLog.log("I", tag, safeMessage)
         if (BuildConfig.DEBUG) {
             Log.i(tag, debugMessage())
         } else {
@@ -50,6 +51,7 @@ object AppLog {
         debugMessage: () -> String = { safeMessage }
     ) {
         val suffix = tr?.let { " (${it::class.java.simpleName})" }.orEmpty()
+        DiagLog.log("W", tag, "$safeMessage$suffix")
         if (BuildConfig.DEBUG) {
             if (tr != null) Log.w(tag, debugMessage(), tr) else Log.w(tag, debugMessage())
         } else {
@@ -68,6 +70,7 @@ object AppLog {
         debugMessage: () -> String = { safeMessage }
     ) {
         val suffix = tr?.let { " (${it::class.java.simpleName})" }.orEmpty()
+        DiagLog.log("E", tag, "$safeMessage$suffix")
         if (BuildConfig.DEBUG) {
             if (tr != null) Log.e(tag, debugMessage(), tr) else Log.e(tag, debugMessage())
         } else {

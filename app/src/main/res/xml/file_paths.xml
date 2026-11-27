@@ -2,4 +2,5 @@
 <paths>
     <!-- This allows the camera to save images to your app's cache folder -->
     <external-cache-path name="my_images" path="." />
+    <files-path name="diagnostics" path="diagnostics/export/" />
 </paths>

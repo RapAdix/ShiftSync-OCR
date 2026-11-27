@@ -1,5 +1,6 @@
 package com.example.workflowocr
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,9 +23,15 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.annotation.StringRes
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.PrimaryScrollableTabRow
@@ -35,11 +42,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -47,13 +56,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.workflowocr.licensing.LicenseSettingsSectionCard
+import com.example.workflowocr.util.DiagLog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class SettingsTab(@StringRes val labelRes: Int) {
     WORKFLOW(R.string.settings_tab_workflow),
     LICENSE(R.string.settings_tab_license),
     LANGUAGE(R.string.settings_tab_language),
     SYNC(R.string.settings_tab_sync),
-    LAYOUT(R.string.settings_tab_layout)
+    LAYOUT(R.string.settings_tab_layout),
+    DIAGNOSTICS(R.string.settings_tab_diagnostics)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,8 +119,95 @@ fun SettingsScreen(
                         SettingsTab.WORKFLOW -> WorkflowSettings(viewModel)
                         SettingsTab.SYNC -> SpreadsheetSettings(viewModel)
                         SettingsTab.LAYOUT -> Unit
+                        SettingsTab.DIAGNOSTICS -> DiagnosticsSettingsCard()
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsSettingsCard() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var summary by remember { mutableStateOf(DiagLog.getSummary(context)) }
+    var isSharing by remember { mutableStateOf(false) }
+
+    val totalKb = ((summary.totalBytes + 1023L) / 1024L).coerceAtLeast(0L)
+    val statusText = if (summary.hasCrashReport) {
+        stringResource(R.string.settings_diagnostics_status_with_crash, totalKb)
+    } else {
+        stringResource(R.string.settings_diagnostics_status_no_crash, totalKb)
+    }
+    val chooserTitle = stringResource(R.string.settings_diagnostics_chooser_title)
+    val shareErrorText = stringResource(R.string.settings_diagnostics_share_error)
+    val clearedToastText = stringResource(R.string.settings_diagnostics_cleared_toast)
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                stringResource(R.string.settings_diagnostics_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                stringResource(R.string.settings_diagnostics_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Button(
+                onClick = {
+                    scope.launch {
+                        isSharing = true
+                        try {
+                            val shareIntent = withContext(Dispatchers.IO) {
+                                DiagLog.createShareIntent(context, chooserTitle)
+                            }
+                            try {
+                                context.startActivity(shareIntent)
+                            } catch (_: Throwable) {
+                                Toast.makeText(context, shareErrorText, Toast.LENGTH_SHORT).show()
+                            }
+                        } catch (_: Throwable) {
+                            Toast.makeText(context, shareErrorText, Toast.LENGTH_SHORT).show()
+                        } finally {
+                            summary = DiagLog.getSummary(context)
+                            isSharing = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSharing
+            ) {
+                Icon(Icons.Default.Share, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.settings_diagnostics_share_button))
+            }
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            DiagLog.clear(context)
+                        }
+                        summary = DiagLog.getSummary(context)
+                        Toast.makeText(context, clearedToastText, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !isSharing && (summary.totalBytes > 0L || summary.hasCrashReport)
+            ) {
+                Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.settings_diagnostics_clear_button))
             }
         }
     }

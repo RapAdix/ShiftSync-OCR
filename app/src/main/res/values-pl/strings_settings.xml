@@ -7,6 +7,16 @@
     <string name="settings_tab_workflow">Grafik</string>
     <string name="settings_tab_sync">Synchronizacja</string>
     <string name="settings_tab_layout">Układ</string>
+    <string name="settings_tab_diagnostics">Diagnostyka</string>
+    <string name="settings_diagnostics_title">Diagnostyka produkcyjna</string>
+    <string name="settings_diagnostics_description">Udostępnij zanonimizowane logi techniczne i raporty awarii przez Bluetooth, Quick Share lub e-mail. Bez zdjęć, tekstu OCR ani imion pracowników.</string>
+    <string name="settings_diagnostics_status_no_crash">Zapisane logi: %1$d KB • Brak zapisanych awarii</string>
+    <string name="settings_diagnostics_status_with_crash">Zapisane logi: %1$d KB • Dostępny raport awarii</string>
+    <string name="settings_diagnostics_share_button">Udostępnij diagnostykę</string>
+    <string name="settings_diagnostics_chooser_title">Udostępnij diagnostykę ShiftSync</string>
+    <string name="settings_diagnostics_clear_button">Wyczyść logi</string>
+    <string name="settings_diagnostics_cleared_toast">Wyczyszczono logi diagnostyczne</string>
+    <string name="settings_diagnostics_share_error">Nie udało się udostępnić logów diagnostycznych</string>
     <string name="settings_workplace_shift_timings">Godziny pracy placówki</string>
     <string name="settings_opening_hour">Godzina otwarcia (0–23)</string>
     <string name="settings_closing_hour">Godzina zamknięcia (0–23)</string>

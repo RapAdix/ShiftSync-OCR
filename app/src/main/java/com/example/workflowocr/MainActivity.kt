@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import com.example.workflowocr.util.AppLog
+import com.example.workflowocr.util.DiagLog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -132,6 +133,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DiagLog.init(applicationContext)
         AppLanguage.initializeDefault()
         licenseManager = LicenseManager(applicationContext, scope)
 
