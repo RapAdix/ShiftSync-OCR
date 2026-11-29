@@ -260,7 +260,8 @@ object SpreadSheetDownloader {
         settings: UniversalSettings,
         viewModel: TableViewModel
     ): ProjectionResult {
-        val date = viewModel.currentWorkingDate ?: return ProjectionResult.Failure.DateTabNotFound("empty")
+        val date = withContext(Dispatchers.Main) { viewModel.currentWorkingDate }
+            ?: return ProjectionResult.Failure.DateTabNotFound("empty")
         val sourceUrl = settings.spreadsheetUrl
         if (sourceUrl.isBlank()) {
             return ProjectionResult.Failure.InvalidUrl
@@ -285,14 +286,11 @@ object SpreadSheetDownloader {
                 }
 
                 // If local overrides aren't initialized yet, deduce day tracking defaults
-                if (viewModel.projectedGcs.isEmpty()) {
-                    val resolvedLocalDate = TimeUtils.getClosestFullDate(date) ?: LocalDate.now()
-                    val isWeekend = resolvedLocalDate.dayOfWeek == DayOfWeek.SATURDAY ||
-                            resolvedLocalDate.dayOfWeek == DayOfWeek.SUNDAY
-                    viewModel.setDayTypeOverride(isWeekend)
-                }
+                val resolvedLocalDate = TimeUtils.getClosestFullDate(date) ?: LocalDate.now()
+                val isWeekend = resolvedLocalDate.dayOfWeek == DayOfWeek.SATURDAY ||
+                        resolvedLocalDate.dayOfWeek == DayOfWeek.SUNDAY
 
-                viewModel.saveProjection(generatedMap)
+                viewModel.applyDownloadedProjection(date, generatedMap, isWeekend)
             }
 
             result

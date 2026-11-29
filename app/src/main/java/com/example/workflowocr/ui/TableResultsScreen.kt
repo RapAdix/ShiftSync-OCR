@@ -132,6 +132,13 @@ data class ProcessorRow(
 }
 
 class TableViewModel(application: Application) : AndroidViewModel(application) {
+    private data class DateStateSnapshot(
+        val date: String?,
+        val rows: Map<String, ProcessorRow>,
+        val projection: Map<Int, Int?>,
+        val isWeekend: Boolean
+    )
+
     val storageManager = StorageManager(application)
     private val dateStorageMutex = Mutex()
     val extractedRows = mutableStateMapOf<String, ProcessorRow>()
@@ -185,34 +192,40 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun deleteDate(date: String): Boolean = dateStorageMutex.withLock {
-        val wasCurrentDate = currentWorkingDate == date
+        val wasCurrentDate = withContext(Dispatchers.Main) { currentWorkingDate == date }
         deleteDateLocked(date)
         wasCurrentDate
     }
 
     /** Only loads if dates differ. Stores old data. Call while holding [dateStorageMutex]. */
-    private fun loadDateLocked(newDate: String) {
-        if (newDate == currentWorkingDate) return
-        // 1. Save current work before switching
-        if (extractedRows.isNotEmpty()) {
-            storageManager.saveRowsToDisk(extractedRows, currentWorkingDate)
+    private suspend fun loadDateLocked(newDate: String) {
+        val oldState = withContext(Dispatchers.Main) {
+            if (newDate == currentWorkingDate) return@withContext null
+            DateStateSnapshot(currentWorkingDate, extractedRows.toMap(), _projectedGcs.toMap(), isWeekend)
+        } ?: return
+
+        val (loadedRows, loadedProjectionData) = withContext(Dispatchers.IO) {
+            // 1. Save current work before switching
+            if (oldState.rows.isNotEmpty()) {
+                storageManager.saveRowsToDisk(oldState.rows, oldState.date)
+            }
+            if (oldState.projection.isNotEmpty() || oldState.date != null) {
+                storageManager.saveProjectionToDisk(oldState.isWeekend, oldState.projection, oldState.date)
+            }
+
+            // 2. Load new data
+            storageManager.loadRowsFromDisk(newDate) to storageManager.loadProjectionFromDisk(newDate)
         }
-        if (projectedGcs.isNotEmpty() || currentWorkingDate != null) {
-            storageManager.saveProjectionToDisk(isWeekend, projectedGcs.toMap(), currentWorkingDate)
+
+        // 3. Update current date state and load new data on Main
+        withContext(Dispatchers.Main) {
+            currentWorkingDate = newDate
+            extractedRows.clear()
+            _projectedGcs.clear()
+            extractedRows.putAll(loadedRows)
+            _projectedGcs.putAll(loadedProjectionData.hourlyGcs)
+            isWeekend = loadedProjectionData.isWeekend
         }
-
-        // 2. Update current date state
-        currentWorkingDate = newDate
-
-        // 3. Clear and load new data
-        extractedRows.clear()
-        _projectedGcs.clear()
-
-        val loadedRows = storageManager.loadRowsFromDisk(newDate)
-        val loadedProjectionData = storageManager.loadProjectionFromDisk(newDate)
-        extractedRows.putAll(loadedRows)
-        _projectedGcs.putAll(loadedProjectionData.hourlyGcs)
-        isWeekend = loadedProjectionData.isWeekend
     }
 
     fun setDayTypeOverride(isWeekendSelected: Boolean) {
@@ -226,21 +239,40 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
         storageManager.saveProjectionToDisk(isWeekend, newProjection, currentWorkingDate)
     }
 
-    /** Call while holding [dateStorageMutex]. */
-    private fun saveToStorageLocked() {
-        storageManager.saveRowsToDisk(extractedRows, currentWorkingDate)
-        storageManager.saveProjectionToDisk(isWeekend, projectedGcs.toMap(), currentWorkingDate)
+    suspend fun applyDownloadedProjection(
+        expectedDate: String,
+        newProjection: Map<Int, Int?>,
+        fallbackIsWeekend: Boolean
+    ) = withContext(NonCancellable) {
+        dateStorageMutex.withLock {
+            val resolvedIsWeekend = withContext(Dispatchers.Main) {
+                if (currentWorkingDate != expectedDate) return@withContext null
+                if (_projectedGcs.isEmpty()) {
+                    isWeekend = fallbackIsWeekend
+                }
+                _projectedGcs.clear()
+                _projectedGcs.putAll(newProjection)
+                isWeekend
+            } ?: return@withLock
+            withContext(Dispatchers.IO) {
+                storageManager.saveProjectionToDisk(resolvedIsWeekend, newProjection, expectedDate)
+            }
+        }
     }
 
     /** Call while holding [dateStorageMutex]. */
-    private fun deleteDateLocked(date: String) {
-        storageManager.deleteDataForDate(date)
+    private suspend fun deleteDateLocked(date: String) {
+        withContext(Dispatchers.IO) {
+            storageManager.deleteDataForDate(date)
+        }
         refreshAvailableDates()
-        if (currentWorkingDate == date) {
-            currentWorkingDate = null
-            extractedRows.clear()
-            _projectedGcs.clear()
-            isWeekend = false
+        withContext(Dispatchers.Main) {
+            if (currentWorkingDate == date) {
+                currentWorkingDate = null
+                extractedRows.clear()
+                _projectedGcs.clear()
+                isWeekend = false
+            }
         }
     }
 
@@ -277,6 +309,7 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
         dateStorageMutex.withLock {
             val rowPaths = storageManager.createSnippets(imageBitmap, cells, date, settings)
             loadDateLocked(date)
+            val existingRowsSnapshot = withContext(Dispatchers.Main) { extractedRows.toMap() }
             val rowsToSave = mutableListOf<Pair<String, ProcessorRow>>()
             // TODO sanity check - check if the number of rows match between this page and previously captured page. If no - display warning
 
@@ -284,7 +317,7 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                 val id = pageName + "_$row"
                 val paths = rowPaths[row] ?: emptyMap()
 
-                val existingRow = extractedRows[id]
+                val existingRow = existingRowsSnapshot[id]
                 AppLog.d("DEBUG") { "ROW: $row, name: ${table[row][settings.nameCol]}, start: ${table[row][settings.timeStartCol]}, finish: ${table[row][settings.timeEndCol]}, existed:${existingRow != null}" }
 
                 if (existingRow != null) {
@@ -319,9 +352,13 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
-            rowsToSave.forEach { (id, row) -> extractedRows[id] = row }
-            saveToStorageLocked()
-            projectedGcs.isEmpty()
+            val postSaveState = withContext(Dispatchers.Main) {
+                rowsToSave.forEach { (id, row) -> extractedRows[id] = row }
+                DateStateSnapshot(currentWorkingDate, extractedRows.toMap(), _projectedGcs.toMap(), isWeekend)
+            }
+            storageManager.saveRowsToDisk(postSaveState.rows, postSaveState.date)
+            storageManager.saveProjectionToDisk(postSaveState.isWeekend, postSaveState.projection, postSaveState.date)
+            postSaveState.projection.isEmpty()
         }
     }
 
