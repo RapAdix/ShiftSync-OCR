@@ -229,14 +229,32 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setDayTypeOverride(isWeekendSelected: Boolean) {
-        isWeekend = isWeekendSelected
-        storageManager.saveProjectionToDisk(isWeekend, projectedGcs.toMap(), currentWorkingDate)
+        viewModelScope.launch(NonCancellable) {
+            dateStorageMutex.withLock {
+                val (projectionSnapshot, date) = withContext(Dispatchers.Main) {
+                    isWeekend = isWeekendSelected
+                    _projectedGcs.toMap() to currentWorkingDate
+                }
+                withContext(Dispatchers.IO) {
+                    storageManager.saveProjectionToDisk(isWeekendSelected, projectionSnapshot, date)
+                }
+            }
+        }
     }
 
     fun saveProjection(newProjection: Map<Int, Int?>) {
-        _projectedGcs.clear()
-        _projectedGcs.putAll(newProjection)
-        storageManager.saveProjectionToDisk(isWeekend, newProjection, currentWorkingDate)
+        viewModelScope.launch(NonCancellable) {
+            dateStorageMutex.withLock {
+                val (currentIsWeekend, date) = withContext(Dispatchers.Main) {
+                    _projectedGcs.clear()
+                    _projectedGcs.putAll(newProjection)
+                    isWeekend to currentWorkingDate
+                }
+                withContext(Dispatchers.IO) {
+                    storageManager.saveProjectionToDisk(currentIsWeekend, newProjection, date)
+                }
+            }
+        }
     }
 
     suspend fun applyDownloadedProjection(
@@ -369,25 +387,38 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
     fun startEditing(id: String) { editingRowId = id }
     fun stopEditing() { editingRowId = null }
     fun saveRow(id: String, start: String, end: String, isAbsent: Boolean) {
-        val row = extractedRows[id] ?: return
+        viewModelScope.launch(NonCancellable) {
+            dateStorageMutex.withLock {
+                val row = withContext(Dispatchers.Main) { extractedRows[id] } ?: return@withLock
 
-        // Handle removal of no longer needed file
-        val updatedOldModPath = StorageManager.rotateFile(
-            oldPath = row.oldModificationsSnippetPath,
-            newPath = row.newModificationsSnippetPath
-        )
+                // Handle removal of no longer needed file
+                val updatedOldModPath = withContext(Dispatchers.IO) {
+                    StorageManager.rotateFile(
+                        oldPath = row.oldModificationsSnippetPath,
+                        newPath = row.newModificationsSnippetPath
+                    )
+                }
 
-        // 2. Perform the update
-        extractedRows[id] = row.copy(
-            startTime = start,
-            finishTime = end,
-            confirmedAnalysis = row.newAnalysis?: row.confirmedAnalysis,
-            newAnalysis = null,
-            oldModificationsSnippetPath = updatedOldModPath,
-            newModificationsSnippetPath = null,
-            isAbsent = isAbsent
-        )
-        storageManager.saveRowsToDisk(extractedRows, currentWorkingDate)
+                // 2. Perform the update
+                val (rowsSnapshot, date) = withContext(Dispatchers.Main) {
+                    val latestRow = extractedRows[id] ?: return@withContext null
+                    extractedRows[id] = latestRow.copy(
+                        startTime = start,
+                        finishTime = end,
+                        confirmedAnalysis = latestRow.newAnalysis ?: latestRow.confirmedAnalysis,
+                        newAnalysis = null,
+                        oldModificationsSnippetPath = updatedOldModPath,
+                        newModificationsSnippetPath = null,
+                        isAbsent = isAbsent
+                    )
+                    extractedRows.toMap() to currentWorkingDate
+                } ?: return@withLock
+
+                withContext(Dispatchers.IO) {
+                    storageManager.saveRowsToDisk(rowsSnapshot, date)
+                }
+            }
+        }
     }
 
     fun addManualRow(name: String, startTime: String, finishTime: String) {
@@ -406,40 +437,55 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
             newModificationsSnippetPath = null
         )
 
-        // Add to the map and save
-        extractedRows[manualId] = newRow
-        currentWorkingDate?.let { date ->
-            storageManager.saveRowsToDisk(extractedRows, date)
+        viewModelScope.launch(NonCancellable) {
+            dateStorageMutex.withLock {
+                val (rowsSnapshot, date) = withContext(Dispatchers.Main) {
+                    extractedRows[manualId] = newRow
+                    extractedRows.toMap() to currentWorkingDate
+                }
+                date?.let {
+                    withContext(Dispatchers.IO) {
+                        storageManager.saveRowsToDisk(rowsSnapshot, it)
+                    }
+                }
+            }
         }
     }
 
     fun deleteRow(id: String) {
-        val rowToDelete = extractedRows[id] ?: return
-
-        val pathsToDelete = listOfNotNull(
-            rowToDelete.nameSnippetPath,
-            rowToDelete.startTimeSnippetPath,
-            rowToDelete.finishTimeSnippetPath,
-            rowToDelete.oldModificationsSnippetPath,
-            rowToDelete.newModificationsSnippetPath
-        )
-
-        pathsToDelete.forEach { path ->
-            try {
-                val file = File(path)
-                if (file.exists()) {
-                    file.delete()
+        viewModelScope.launch(NonCancellable) {
+            dateStorageMutex.withLock {
+                val (rowToDelete, rowsSnapshot, date) = withContext(Dispatchers.Main) {
+                    val removed = extractedRows.remove(id)
+                    Triple(removed, extractedRows.toMap(), currentWorkingDate)
                 }
-            } catch (e: Exception) {
-                AppLog.wSafe("StorageManager", "Failed to delete snippet file", e) { "Failed to delete snippet file: $path" }
+                if (rowToDelete == null) return@withLock
+
+                val pathsToDelete = listOfNotNull(
+                    rowToDelete.nameSnippetPath,
+                    rowToDelete.startTimeSnippetPath,
+                    rowToDelete.finishTimeSnippetPath,
+                    rowToDelete.oldModificationsSnippetPath,
+                    rowToDelete.newModificationsSnippetPath
+                )
+
+                withContext(Dispatchers.IO) {
+                    pathsToDelete.forEach { path ->
+                        try {
+                            val file = File(path)
+                            if (file.exists()) {
+                                file.delete()
+                            }
+                        } catch (e: Exception) {
+                            AppLog.wSafe("StorageManager", "Failed to delete snippet file", e) { "Failed to delete snippet file: $path" }
+                        }
+                    }
+
+                    date?.let {
+                        storageManager.saveRowsToDisk(rowsSnapshot, it)
+                    }
+                }
             }
-        }
-
-        // Remove from the state map (triggers UI refresh)
-        extractedRows.remove(id)
-
-        currentWorkingDate?.let { date ->
-            storageManager.saveRowsToDisk(extractedRows, date)
         }
     }
 
