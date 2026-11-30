@@ -131,6 +131,25 @@ class StorageManager(private val context: Context) {
         }
     }
 
+    private fun writeTextAtomically(targetFile: File, content: String) {
+        val parent = targetFile.parentFile ?: throw IOException("Missing parent directory for ${targetFile.name}")
+        val tmpFile = File(parent, "${targetFile.name}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { fos ->
+                fos.write(content.toByteArray(Charsets.UTF_8))
+                fos.fd.sync()
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                AppLog.wSafe("Storage", "Atomic rename failed for ${targetFile.name}; falling back to direct write")
+                targetFile.writeText(content)
+                tmpFile.delete()
+            }
+        } catch (e: Exception) {
+            tmpFile.delete()
+            throw e
+        }
+    }
+
     fun saveRowsToDisk(rows: Map<String, ProcessorRow>, subDir: String?) {
         if (subDir.isNullOrBlank()) {
             AppLog.wSafe("Storage", "Save aborted: subDir is null or blank.")
@@ -143,7 +162,7 @@ class StorageManager(private val context: Context) {
 
             val file = File(folder, PROCESSOR_ROW_FILE_NAME)
             val jsonString = json.encodeToString(rows.values.toList())
-            file.writeText(jsonString)
+            writeTextAtomically(file, jsonString)
         } catch (e: Exception) {
             AppLog.eSafe("Storage", "Error saving rows", e) { "Error saving rows to $subDir" }
         }
@@ -289,7 +308,7 @@ class StorageManager(private val context: Context) {
 
             val file = getProjectionFile(subDir)
             val jsonString = json.encodeToString(projectionData)
-            file.writeText(jsonString)
+            writeTextAtomically(file, jsonString)
             AppLog.iSafe("Storage", "Projection data written successfully") { "Projection data written successfully for date: $subDir" }
         } catch (e: Exception) {
             AppLog.eSafe("Storage", "Error saving projection", e) { "Error saving projection to $subDir" }

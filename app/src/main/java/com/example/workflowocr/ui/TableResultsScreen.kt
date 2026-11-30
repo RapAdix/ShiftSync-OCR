@@ -187,14 +187,16 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun loadDate(date: String) {
+    suspend fun loadDate(date: String) = withContext(NonCancellable) {
         dateStorageMutex.withLock { loadDateLocked(date) }
     }
 
-    suspend fun deleteDate(date: String): Boolean = dateStorageMutex.withLock {
-        val wasCurrentDate = withContext(Dispatchers.Main) { currentWorkingDate == date }
-        deleteDateLocked(date)
-        wasCurrentDate
+    suspend fun deleteDate(date: String): Boolean = withContext(NonCancellable) {
+        dateStorageMutex.withLock {
+            val wasCurrentDate = withContext(Dispatchers.Main) { currentWorkingDate == date }
+            deleteDateLocked(date)
+            wasCurrentDate
+        }
     }
 
     /** Only loads if dates differ. Stores old data. Call while holding [dateStorageMutex]. */
