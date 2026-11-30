@@ -278,6 +278,25 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    suspend fun saveProjectionForDate(
+        date: String,
+        projection: DayProjectionData
+    ) = withContext(NonCancellable) {
+        if (date.isBlank()) return@withContext
+        dateStorageMutex.withLock {
+            withContext(Dispatchers.Main) {
+                if (currentWorkingDate == date) {
+                    isWeekend = projection.isWeekend
+                    _projectedGcs.clear()
+                    _projectedGcs.putAll(projection.hourlyGcs)
+                }
+            }
+            withContext(Dispatchers.IO) {
+                storageManager.saveProjectionToDisk(projection, date)
+            }
+        }
+    }
+
     /** Call while holding [dateStorageMutex]. */
     private suspend fun deleteDateLocked(date: String) {
         withContext(Dispatchers.IO) {

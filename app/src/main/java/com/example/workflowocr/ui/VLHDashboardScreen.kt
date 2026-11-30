@@ -1333,9 +1333,10 @@ fun ProjectionHistoryReviewScreen(
                             isWeekend = finalDayTypeState,
                             hourlyGcs = updatedMap
                         )
-                        viewModel.storageManager.saveProjectionToDisk(finalProjection, activeDateKey)
-
-                        onBackDismiss()
+                        coroutineScope.launch {
+                            viewModel.saveProjectionForDate(activeDateKey, finalProjection)
+                            onBackDismiss()
+                        }
                     }
                 )
             }

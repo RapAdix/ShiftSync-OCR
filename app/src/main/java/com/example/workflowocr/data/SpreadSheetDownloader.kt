@@ -373,7 +373,7 @@ object SpreadSheetDownloader {
                             )
 
                             // Save file onto disk storage media inside its respective date tree partition
-                            viewModel.storageManager.saveProjectionToDisk(finalProjection, storageKeyName)
+                            viewModel.saveProjectionForDate(storageKeyName, finalProjection)
                             savedCount++
                         }
                     }
