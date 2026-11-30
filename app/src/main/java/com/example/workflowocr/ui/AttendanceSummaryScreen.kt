@@ -364,7 +364,7 @@ fun AttendanceSummaryScreen() {
                             val targetHour = (openingHour + index) % 24
                             updatedMap[targetHour] = gcValue
                         }
-                        viewModel.saveProjection(updatedMap)
+                        viewModel.saveCustomProjection(updatedMap)
 
                         showEditView = false
                     }

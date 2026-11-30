@@ -290,7 +290,7 @@ object SpreadSheetDownloader {
                 val isWeekend = resolvedLocalDate.dayOfWeek == DayOfWeek.SATURDAY ||
                         resolvedLocalDate.dayOfWeek == DayOfWeek.SUNDAY
 
-                viewModel.applyDownloadedProjection(date, generatedMap, isWeekend)
+                viewModel.saveDownloadedProjection(date, generatedMap, isWeekend)
             }
 
             result

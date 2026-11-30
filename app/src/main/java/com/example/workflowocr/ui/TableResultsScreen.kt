@@ -225,55 +225,65 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
             extractedRows.putAll(loadedRows)
             _projectedGcs.putAll(loadedProjectionData.hourlyGcs)
             isWeekend = loadedProjectionData.isWeekend
+            editingRowId = null
         }
     }
 
     fun setDayTypeOverride(isWeekendSelected: Boolean) {
+        val expectedDate = currentWorkingDate ?: return
         viewModelScope.launch(NonCancellable) {
             dateStorageMutex.withLock {
-                val (projectionSnapshot, date) = withContext(Dispatchers.Main) {
+                val projectionSnapshot = withContext(Dispatchers.Main) {
+                    if (currentWorkingDate != expectedDate) return@withContext null
                     isWeekend = isWeekendSelected
-                    _projectedGcs.toMap() to currentWorkingDate
-                }
+                    _projectedGcs.toMap()
+                } ?: return@withLock
                 withContext(Dispatchers.IO) {
-                    storageManager.saveProjectionToDisk(isWeekendSelected, projectionSnapshot, date)
+                    storageManager.saveProjectionToDisk(isWeekendSelected, projectionSnapshot, expectedDate)
                 }
             }
         }
     }
 
-    fun saveProjection(newProjection: Map<Int, Int?>) {
+    fun saveCustomProjection(newProjection: Map<Int, Int?>) {
+        val expectedDate = currentWorkingDate ?: return
         viewModelScope.launch(NonCancellable) {
             dateStorageMutex.withLock {
-                val (currentIsWeekend, date) = withContext(Dispatchers.Main) {
+                val currentIsWeekend = withContext(Dispatchers.Main) {
+                    if (currentWorkingDate != expectedDate) return@withContext null
                     _projectedGcs.clear()
                     _projectedGcs.putAll(newProjection)
-                    isWeekend to currentWorkingDate
-                }
+                    isWeekend
+                } ?: return@withLock
                 withContext(Dispatchers.IO) {
-                    storageManager.saveProjectionToDisk(currentIsWeekend, newProjection, date)
+                    storageManager.saveProjectionToDisk(currentIsWeekend, newProjection, expectedDate)
                 }
             }
         }
     }
 
-    suspend fun applyDownloadedProjection(
-        expectedDate: String,
+    suspend fun saveDownloadedProjection(
+        date: String,
         newProjection: Map<Int, Int?>,
         fallbackIsWeekend: Boolean
     ) = withContext(NonCancellable) {
+        if (date.isBlank()) return@withContext
         dateStorageMutex.withLock {
             val resolvedIsWeekend = withContext(Dispatchers.Main) {
-                if (currentWorkingDate != expectedDate) return@withContext null
+                if (currentWorkingDate != date) return@withContext null
                 if (_projectedGcs.isEmpty()) {
                     isWeekend = fallbackIsWeekend
                 }
                 _projectedGcs.clear()
                 _projectedGcs.putAll(newProjection)
                 isWeekend
-            } ?: return@withLock
+            }
             withContext(Dispatchers.IO) {
-                storageManager.saveProjectionToDisk(resolvedIsWeekend, newProjection, expectedDate)
+                val finalIsWeekend = resolvedIsWeekend ?: run {
+                    val existing = storageManager.loadProjectionFromDisk(date)
+                    if (existing.hourlyGcs.isEmpty()) fallbackIsWeekend else existing.isWeekend
+                }
+                storageManager.saveProjectionToDisk(finalIsWeekend, newProjection, date)
             }
         }
     }
@@ -309,6 +319,7 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                 extractedRows.clear()
                 _projectedGcs.clear()
                 isWeekend = false
+                editingRowId = null
             }
         }
     }
@@ -406,9 +417,13 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
     fun startEditing(id: String) { editingRowId = id }
     fun stopEditing() { editingRowId = null }
     fun saveRow(id: String, start: String, end: String, isAbsent: Boolean) {
+        val expectedDate = currentWorkingDate ?: return
         viewModelScope.launch(NonCancellable) {
             dateStorageMutex.withLock {
-                val row = withContext(Dispatchers.Main) { extractedRows[id] } ?: return@withLock
+                val row = withContext(Dispatchers.Main) {
+                    if (currentWorkingDate != expectedDate) return@withContext null
+                    extractedRows[id]
+                } ?: return@withLock
 
                 // Handle removal of no longer needed file
                 val updatedOldModPath = withContext(Dispatchers.IO) {
@@ -419,7 +434,8 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // 2. Perform the update
-                val (rowsSnapshot, date) = withContext(Dispatchers.Main) {
+                val rowsSnapshot = withContext(Dispatchers.Main) {
+                    if (currentWorkingDate != expectedDate) return@withContext null
                     val latestRow = extractedRows[id] ?: return@withContext null
                     extractedRows[id] = latestRow.copy(
                         startTime = start,
@@ -430,17 +446,18 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                         newModificationsSnippetPath = null,
                         isAbsent = isAbsent
                     )
-                    extractedRows.toMap() to currentWorkingDate
+                    extractedRows.toMap()
                 } ?: return@withLock
 
                 withContext(Dispatchers.IO) {
-                    storageManager.saveRowsToDisk(rowsSnapshot, date)
+                    storageManager.saveRowsToDisk(rowsSnapshot, expectedDate)
                 }
             }
         }
     }
 
     fun addManualRow(name: String, startTime: String, finishTime: String) {
+        val expectedDate = currentWorkingDate ?: return
         val manualId = ProcessorRow.generateManualId()
         val newRow = ProcessorRow(
             id = manualId,
@@ -458,25 +475,29 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch(NonCancellable) {
             dateStorageMutex.withLock {
-                val (rowsSnapshot, date) = withContext(Dispatchers.Main) {
+                val rowsSnapshot = withContext(Dispatchers.Main) {
+                    if (currentWorkingDate != expectedDate) return@withContext null
                     extractedRows[manualId] = newRow
-                    extractedRows.toMap() to currentWorkingDate
-                }
-                date?.let {
-                    withContext(Dispatchers.IO) {
-                        storageManager.saveRowsToDisk(rowsSnapshot, it)
-                    }
+                    extractedRows.toMap()
+                } ?: return@withLock
+                withContext(Dispatchers.IO) {
+                    storageManager.saveRowsToDisk(rowsSnapshot, expectedDate)
                 }
             }
         }
     }
 
     fun deleteRow(id: String) {
+        val expectedDate = currentWorkingDate ?: return
         viewModelScope.launch(NonCancellable) {
             dateStorageMutex.withLock {
-                val (rowToDelete, rowsSnapshot, date) = withContext(Dispatchers.Main) {
+                val (rowToDelete, rowsSnapshot) = withContext(Dispatchers.Main) {
+                    if (currentWorkingDate != expectedDate) return@withContext null to emptyMap()
                     val removed = extractedRows.remove(id)
-                    Triple(removed, extractedRows.toMap(), currentWorkingDate)
+                    if (removed != null && editingRowId == id) {
+                        editingRowId = null
+                    }
+                    removed to extractedRows.toMap()
                 }
                 if (rowToDelete == null) return@withLock
 
@@ -500,9 +521,7 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
 
-                    date?.let {
-                        storageManager.saveRowsToDisk(rowsSnapshot, it)
-                    }
+                    storageManager.saveRowsToDisk(rowsSnapshot, expectedDate)
                 }
             }
         }
