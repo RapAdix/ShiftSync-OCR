@@ -118,6 +118,9 @@ object DiagLog {
             val dir = diagDir(ctx).apply { mkdirs() }
             File(dir, LAST_CRASH_NAME).writeText(report, Charsets.UTF_8)
         }
+        if (Thread.currentThread().name != "DiagLogWriter") {
+            flushWriter(1L)
+        }
     }
 
     fun getSummary(context: Context): DiagSummary {

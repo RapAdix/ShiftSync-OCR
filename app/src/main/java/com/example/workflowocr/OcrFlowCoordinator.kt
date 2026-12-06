@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.example.workflowocr.licensing.LicenseManager
+import com.example.workflowocr.util.AppLog
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -202,6 +203,11 @@ class OcrFlowCoordinator(
      * 3. Checks the extracted table, then saves and opens the results.
      */
     private fun executeFullExtractionFlow(bitmap: Bitmap, onSuccess: () -> Unit, setPreview: (Bitmap?, Bitmap?, String?) -> Unit) {
+        val initialLayout = tableViewModel.activeLayout
+        AppLog.iSafe(
+            "ScanFlow",
+            "Extraction start: page=${activeScanningPage.name}, bitmap=${bitmap.width}x${bitmap.height}, cols=${initialLayout.nameCol}/${initialLayout.timeStartCol}/${initialLayout.timeEndCol}/team=${initialLayout.team}"
+        )
         extractionJob?.cancel()
         clearManualDateRequest()
         isDateDetectionFinished = false
@@ -247,6 +253,10 @@ class OcrFlowCoordinator(
                 currentCoroutineContext().ensureActive()
                 when (detection) {
                     is TableDetector.TableDetectionResult.Success -> {
+                        AppLog.iSafe(
+                            "ScanFlow",
+                            "Table detected: rows=${detection.cells.size}, cols=${detection.cells.firstOrNull()?.size ?: 0}"
+                        )
                         setPreview(cellPreview, null, null)
                         launch {
                             snackbarHostState.showSnackbar(
@@ -268,19 +278,25 @@ class OcrFlowCoordinator(
                                 null
                             }
                             isDateDetectionFinished = true
+                            val cols = buildList {
+                                add(settings.nameCol)
+                                add(settings.timeStartCol)
+                                add(settings.timeEndCol)
+                                if (activeScanningPage.isManagerPage() && settings.team != null) {
+                                    add(settings.team)
+                                }
+                            }
+                            AppLog.iSafe(
+                                "ScanFlow",
+                                "Starting OCR: page=${activeScanningPage.name}, cols=$cols, dateDetected=${detectedDate != null}"
+                            )
                             val rawTextGrid = TextProcessor.extractTextFromColumns(
                                 detection.cells,
                                 imageBitmap,
-                                buildList {
-                                    add(settings.nameCol)
-                                    add(settings.timeStartCol)
-                                    add(settings.timeEndCol)
-                                    if (activeScanningPage.isManagerPage() && settings.team != null) {
-                                        add(settings.team)
-                                    }
-                                }
+                                cols
                             )
                             currentCoroutineContext().ensureActive()
+                            AppLog.iSafe("ScanFlow", "Starting cell analysis: rows=${detection.cells.size}")
                             val analysis = withContext(Dispatchers.Default) {
                                 CellAnalyzer.analyzeCells(
                                     detection.gray, detection.thresh, detection.cells, settings
@@ -294,6 +310,10 @@ class OcrFlowCoordinator(
                                 else analysis[row].endTimeCrossed
                             }
                             if (failureStringID != null) {
+                                AppLog.wSafe(
+                                    "ScanFlow",
+                                    "Quality verification failed: reason=${context.resources.getResourceEntryName(failureStringID)}"
+                                )
                                 val timeCellsPreview = withContext(Dispatchers.Default) {
                                     val highlighted = TableDetector.drawCells(
                                         detection.gray, detection.cells,
@@ -314,6 +334,7 @@ class OcrFlowCoordinator(
                             }
                             val date = detectedDate ?: checkNotNull(suppliedDate).await()
                             currentCoroutineContext().ensureActive()
+                            AppLog.iSafe("ScanFlow", "Quality verified; saving scan: page=${activeScanningPage.name}")
                             proceedWithExtraction(date, detection, imageBitmap, rawTextGrid, analysis)
                             currentCoroutineContext().ensureActive()
                             onSuccess()
@@ -326,6 +347,7 @@ class OcrFlowCoordinator(
                     }
 
                     is TableDetector.TableDetectionResult.Failure -> {
+                        AppLog.wSafe("ScanFlow", "Table detection failed")
                         val failureMessage = tableFailureMessage(detection.exception)
                         val linesBitmap = ImageProcessor.matToBitmap(detection.lines)
                         setPreview(cellPreview, linesBitmap.scaleForPreview(1000), failureMessage)
@@ -407,5 +429,6 @@ class OcrFlowCoordinator(
                 )
             }
         }
+        AppLog.iSafe("ScanFlow", "Scan saved: page=${activeScanningPage.name}, needsProjection=$needsProjection")
     }
 }

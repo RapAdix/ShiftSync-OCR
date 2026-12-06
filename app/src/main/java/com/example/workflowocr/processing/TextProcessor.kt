@@ -50,21 +50,25 @@ object TextProcessor {
         bitmap: Bitmap,
         specificCols: List<Int>? = null
     ): Array<Array<String>> = withContext(Dispatchers.IO) {
+        AppLog.iSafe("TextProcessor", "Column OCR start: cols=$specificCols, rows=${cells.size}, bitmap=${bitmap.width}x${bitmap.height}")
         // First do the inexpensive pass: ML Kit is invoked once per requested column.
         val results = extractTextFromColumnsAtScale(cells, bitmap, specificCols, 1.5f)
         if (cells.isEmpty()) return@withContext results
 
         val cols = specificCols ?: cells[0].indices
         val fallbackMatrix = Matrix().apply { postScale(2f, 2f) }
+        var fallbackCount = 0
         cells.indices.forEach { row ->
             cols.forEach { col ->
-                // A blank result means that the column OCR found no element whose center
+                // A blank result means that the column-OCR found no Text element whose center
                 // fell inside this cell. Try to recognize only that cell.
                 if (results[row][col].isBlank()) {
+                    fallbackCount++
                     results[row][col] = extractTextFromCell(cells[row][col], bitmap, fallbackMatrix)
                 }
             }
         }
+        AppLog.iSafe("TextProcessor", "Column OCR done: fallbackCells=$fallbackCount")
         return@withContext results
     }
 

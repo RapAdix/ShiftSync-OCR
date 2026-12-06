@@ -357,9 +357,17 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
     ): Boolean = withContext(NonCancellable + Dispatchers.IO) {
         require(date.isNotBlank()) { "A date is required before saving an extracted scan." }
         dateStorageMutex.withLock {
+            AppLog.iSafe(
+                "TableSave",
+                "saveExtractedScan start: page=$pageName, tableRows=${table.size}, cells=${cells.size}x${cells.firstOrNull()?.size ?: 0}, teamCol=${settings.team}"
+            )
             val rowPaths = storageManager.createSnippets(imageBitmap, cells, date, settings)
             loadDateLocked(date)
             val existingRowsSnapshot = withContext(Dispatchers.Main) { extractedRows.toMap() }
+            AppLog.iSafe(
+                "TableSave",
+                "Snippets created (${rowPaths.size} rows) & date loaded (existingRows=${existingRowsSnapshot.size})"
+            )
             val rowsToSave = mutableListOf<Pair<String, ProcessorRow>>()
             // TODO sanity check - check if the number of rows match between this page and previously captured page. If no - display warning
 
@@ -408,6 +416,10 @@ class TableViewModel(application: Application) : AndroidViewModel(application) {
             }
             storageManager.saveRowsToDisk(postSaveState.rows, postSaveState.date)
             storageManager.saveProjectionToDisk(postSaveState.isWeekend, postSaveState.projection, postSaveState.date)
+            AppLog.iSafe(
+                "TableSave",
+                "saveExtractedScan complete: page=$pageName, mergedRows=${rowsToSave.size}, totalRows=${postSaveState.rows.size}"
+            )
             postSaveState.projection.isEmpty()
         }
     }
