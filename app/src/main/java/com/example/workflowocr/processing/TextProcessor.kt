@@ -1,8 +1,11 @@
 package com.example.workflowocr
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import com.example.workflowocr.util.AppLog
+import com.google.mlkit.common.MlKitException
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -97,7 +100,9 @@ object TextProcessor {
             val top = (bounds.minOf { it.y } + padding).coerceIn(0, bitmap.height - 1)
             val right = (bounds.maxOf { it.x + it.width } - padding).coerceIn(left + 1, bitmap.width)
             val bottom = (bounds.maxOf { it.y + it.height } - padding).coerceIn(top + 1, bitmap.height)
-            val columnBitmap = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top, upscaleMatrix, true)
+            val columnBitmap = ensureMinMlKitSize(
+                Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top, upscaleMatrix, true)
+            )
             try {
                 recognize(InputImage.fromBitmap(columnBitmap, 0))?.let { visionText ->
                     // ML Kit reports positions inside the scaled crop. Convert them back to
@@ -136,15 +141,16 @@ object TextProcessor {
         val h = (rect.height - 2 * padding).coerceIn(1, bitmap.height - y)
 
         try {
-            // Upscale for better recognition
-            val upscaled = Bitmap.createBitmap(bitmap, x, y, w, h, upscaleMatrix, true)
-
-            val inputImage = InputImage.fromBitmap(upscaled, 0)
-            val ocrText = recognize(inputImage)?.text ?: ""
-
-            // Clean up temporary bitmaps!
-            upscaled.recycle()
-            return@withContext ocrText
+            // Upscale for better recognition and pad if smaller than ML Kit's 32x32 minimum
+            val upscaled = ensureMinMlKitSize(
+                Bitmap.createBitmap(bitmap, x, y, w, h, upscaleMatrix, true)
+            )
+            return@withContext try {
+                val inputImage = InputImage.fromBitmap(upscaled, 0)
+                recognize(inputImage)?.text ?: ""
+            } finally {
+                upscaled.recycle()
+            }
         } catch (_: Exception) {
             return@withContext ""
         }
@@ -209,12 +215,35 @@ object TextProcessor {
         }
     }
 
+    private const val MIN_MLKIT_DIMENSION = 32
+
+    private fun ensureMinMlKitSize(source: Bitmap): Bitmap {
+        if (source.width >= MIN_MLKIT_DIMENSION && source.height >= MIN_MLKIT_DIMENSION) {
+            return source
+        }
+        val padded = Bitmap.createBitmap(
+            maxOf(source.width, MIN_MLKIT_DIMENSION),
+            maxOf(source.height, MIN_MLKIT_DIMENSION),
+            Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(padded)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(source, 0f, 0f, null)
+        source.recycle()
+        return padded
+    }
+
     private suspend fun recognize(inputImage: InputImage): Text? =
         suspendCancellableCoroutine { cont ->
             recognizer.process(inputImage)
                 .addOnSuccessListener { cont.resume(it) {} }
                 .addOnFailureListener { error ->
-                    AppLog.eSafe("TextProcessor", "OCR processing failed", error)
+                    val details = if (error is MlKitException) {
+                        "OCR processing failed (code=${error.errorCode}, size=${inputImage.width}x${inputImage.height})"
+                    } else {
+                        "OCR processing failed (size=${inputImage.width}x${inputImage.height})"
+                    }
+                    AppLog.eSafe("TextProcessor", details, error)
                     cont.resume(null) {}
                 }
         }

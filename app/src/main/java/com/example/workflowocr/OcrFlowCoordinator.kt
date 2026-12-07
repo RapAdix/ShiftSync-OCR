@@ -245,7 +245,7 @@ class OcrFlowCoordinator(
                 val cellPreview = withContext(Dispatchers.Default) {
                     val boxedMat = TableDetector.drawCells(detection.gray, detection.cells)
                     try {
-                        ImageProcessor.matToBitmap(boxedMat).scaleForPreview(1000)
+                        matToPreviewBitmap(boxedMat)
                     } finally {
                         boxedMat.release()
                     }
@@ -320,15 +320,15 @@ class OcrFlowCoordinator(
                                         highlightedColumns = setOf(settings.timeStartCol, settings.timeEndCol)
                                     )
                                     try {
-                                        ImageProcessor.matToBitmap(highlighted).scaleForPreview(1000)
+                                        matToPreviewBitmap(highlighted)
                                     } finally {
                                         highlighted.release()
                                     }
                                 }
                                 currentCoroutineContext().ensureActive()
-                                val linesBitmap = ImageProcessor.matToBitmap(detection.lines)
+                                val linesPreview = matToPreviewBitmap(detection.lines)
                                 val failureMessage = context.getString(failureStringID)
-                                setPreview(timeCellsPreview, linesBitmap.scaleForPreview(1000), failureMessage)
+                                setPreview(timeCellsPreview, linesPreview, failureMessage)
                                 launch { showExtractionFailure(failureMessage) }
                                 return@launch
                             }
@@ -349,14 +349,23 @@ class OcrFlowCoordinator(
                     is TableDetector.TableDetectionResult.Failure -> {
                         AppLog.wSafe("ScanFlow", "Table detection failed")
                         val failureMessage = tableFailureMessage(detection.exception)
-                        val linesBitmap = ImageProcessor.matToBitmap(detection.lines)
-                        setPreview(cellPreview, linesBitmap.scaleForPreview(1000), failureMessage)
+                        val linesPreview = matToPreviewBitmap(detection.lines)
+                        setPreview(cellPreview, linesPreview, failureMessage)
                         launch { showExtractionFailure(failureMessage) }
                     }
                 }
             } finally {
                 releaseDetection(detection)
             }
+        }
+    }
+
+    private fun matToPreviewBitmap(mat: Mat, maxWidth: Int = 1000): Bitmap {
+        val full = ImageProcessor.matToBitmap(mat)
+        return try {
+            full.scaleForPreview(maxWidth)
+        } finally {
+            full.recycle()
         }
     }
 

@@ -75,6 +75,7 @@ object ImageProcessor {
 
         // Cleanup mask
         validMask.release()
+        closeElement.release()
         maskElement.release()
         return thresh
     }

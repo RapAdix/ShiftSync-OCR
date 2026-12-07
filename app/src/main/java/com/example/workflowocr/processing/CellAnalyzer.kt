@@ -31,37 +31,41 @@ object CellAnalyzer {
         if (cells.isEmpty()) return emptyArray()
         val cleanedThresh = Mat()
         val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(2.0, 2.0))
-        Imgproc.erode(thresh, cleanedThresh, kernel)
-        Imgproc.dilate(cleanedThresh, cleanedThresh, kernel)
-        val penCoverage = detectPenStrokes(cleanedThresh, cells, settings.modificationColumns)
+        val penCoverage = try {
+            Imgproc.erode(thresh, cleanedThresh, kernel)
+            Imgproc.dilate(cleanedThresh, cleanedThresh, kernel)
+            detectPenStrokes(cleanedThresh, cells, settings.modificationColumns)
+        } finally {
+            cleanedThresh.release()
+            kernel.release()
+        }
         val crossingThresh = ImageProcessor.createCrossingThresh(gray)
+        return try {
+            val startTimeCrossed = Array(cells.size) { false }
+            for (row in cells.indices) {
+                val (isCrossed, _) = detectPenCrossing(crossingThresh, cells[row][settings.timeStartCol])
+                startTimeCrossed[row] = isCrossed
+                if (isCrossed)
+                    AppLog.d("DEBUG") { "Row: $row, col: ${settings.timeStartCol} has a crossing over time" }
+            }
+            val endTimeCrossed = Array(cells.size) { false }
+            for (row in cells.indices) {
+                val (isCrossed, _) = detectPenCrossing(crossingThresh, cells[row][settings.timeEndCol])
+                endTimeCrossed[row] = isCrossed
+                if (isCrossed)
+                    AppLog.d("DEBUG") { "Row: $row, col: ${settings.timeEndCol} has a crossing over time" }
+            }
 
-        val startTimeCrossed = Array(cells.size) {false}
-        for (row in cells.indices) {
-            val (isCrossed, _) = detectPenCrossing(crossingThresh, cells[row][settings.timeStartCol])
-            startTimeCrossed[row] = isCrossed
-            if (isCrossed)
-                AppLog.d("DEBUG") { "Row: $row, col: ${settings.timeStartCol} has a crossing over time" }
-        }
-        val endTimeCrossed = Array(cells.size) {false}
-        for (row in cells.indices) {
-            val (isCrossed, _) = detectPenCrossing(crossingThresh, cells[row][settings.timeEndCol])
-            endTimeCrossed[row] = isCrossed
-            if (isCrossed)
-                AppLog.d("DEBUG") { "Row: $row, col: ${settings.timeEndCol} has a crossing over time" }
-        }
-
-        val analysis = penCoverage.mapIndexed { i, coverage ->
-            RowAnalysis(
-                penCoverage = coverage,
-                startTimeCrossed = startTimeCrossed[i],
-                endTimeCrossed = endTimeCrossed[i]
+            penCoverage.mapIndexed { i, coverage ->
+                RowAnalysis(
+                    penCoverage = coverage,
+                    startTimeCrossed = startTimeCrossed[i],
+                    endTimeCrossed = endTimeCrossed[i]
                 )
-        }.toTypedArray()
-        cleanedThresh.release()
-        crossingThresh.release()
-        kernel.release()
-        return analysis
+            }.toTypedArray()
+        } finally {
+            crossingThresh.release()
+        }
     }
 
     fun detectPenStrokes(thresh: Mat, cells: Array<Array<TableCell>>, cols: List<Int>): Array<Array<Double>> {
@@ -95,13 +99,12 @@ object CellAnalyzer {
         val insetCell = shrinkCell(inner, horizontalPx = 2.0, verticalPx = 2.0)
         val sourceCorners = listOf(insetCell.topLeft, insetCell.topRight, insetCell.bottomRight, insetCell.bottomLeft)
         val warped = warpCell(crossingThresh, sourceCorners)
-
-        val dp = directionalDp(warped)
-        val longestLine = (1..9).maxOf { direction ->
-            dp.maxOf { row -> row.maxOf { values -> values[direction] } }
+        val longestLine = try {
+            directionalDpMaxLength(warped)
+        } finally {
+            warped.release()
         }
         val dpCrossed = longestLine >= originalHeight * CROSSING_LENGTH_FRACTION
-        warped.release()
         // The DP detector is optimized for the common bottom-left to top-right
         // stroke. Use the older strip-area detector only as a fallback for the
         // opposite stroke direction; this avoids running another DP pass.
@@ -121,10 +124,10 @@ object CellAnalyzer {
      * running a second directional DP pass.
      */
     private fun detectPenCrossingFast(thresh: Mat, originalCell: TableCell, insetCell: TableCell): Boolean {
+        if (thresh.empty()) return false
         val hExclusionPct = 0.14
         val topStripHeightPct = 0.19
         val btmStripHeightPct = 0.24
-        val mask = Mat.zeros(thresh.size(), CvType.CV_8UC1)
         // Use insetCell for the outer cell edges (already cleared past any printed grid border),
         // while keeping the inner text-exclusion boundaries (topStripHeightPct / btmStripHeightPct
         // and horizontal margins) anchored to originalCell so border shifting never pushes the
@@ -145,25 +148,36 @@ object CellAnalyzer {
         val validQuads = listOf(topQuad, bottomQuad).filter { q ->
             q[0].y < q[3].y && q[1].y < q[2].y
         }
-        if (validQuads.isEmpty()) {
-            mask.release()
-            return false
+        if (validQuads.isEmpty()) return false
+
+        val allPoints = validQuads.flatMap { it.asList() }
+        val minX = kotlin.math.floor(allPoints.minOf { it.x }).toInt().coerceIn(0, thresh.cols() - 1)
+        val maxX = kotlin.math.ceil(allPoints.maxOf { it.x }).toInt().coerceIn(minX, thresh.cols() - 1)
+        val minY = kotlin.math.floor(allPoints.minOf { it.y }).toInt().coerceIn(0, thresh.rows() - 1)
+        val maxY = kotlin.math.ceil(allPoints.maxOf { it.y }).toInt().coerceIn(minY, thresh.rows() - 1)
+        val roiW = maxX - minX + 1
+        val roiH = maxY - minY + 1
+
+        val threshRoi = thresh.submat(minY, maxY + 1, minX, maxX + 1)
+        val mask = Mat.zeros(roiH, roiW, CvType.CV_8UC1)
+        val matPolys = validQuads.map { quad ->
+            MatOfPoint(*quad.map { pt -> Point(pt.x - minX, pt.y - minY) }.toTypedArray())
         }
-        val matPolys = validQuads.map { MatOfPoint(*it) }
-        Imgproc.fillPoly(mask, matPolys, Scalar(255.0))
-
         val evidence = Mat()
-        Core.bitwise_and(thresh, mask, evidence)
-        val inkPixelCount = Core.countNonZero(evidence)
         val quad2fs = validQuads.map { MatOfPoint2f(*it) }
-        val area = quad2fs.sumOf { Imgproc.contourArea(it) }
-
-        evidence.release()
-        mask.release()
-        matPolys.forEach { it.release() }
-        quad2fs.forEach { it.release() }
-
-        return area > 0.0 && inkPixelCount > area * LEGACY_CROSSING_AREA_FRACTION
+        return try {
+            Imgproc.fillPoly(mask, matPolys, Scalar(255.0))
+            Core.bitwise_and(threshRoi, mask, evidence)
+            val inkPixelCount = Core.countNonZero(evidence)
+            val area = quad2fs.sumOf { Imgproc.contourArea(it) }
+            area > 0.0 && inkPixelCount > area * LEGACY_CROSSING_AREA_FRACTION
+        } finally {
+            evidence.release()
+            mask.release()
+            threshRoi.release()
+            matPolys.forEach { it.release() }
+            quad2fs.forEach { it.release() }
+        }
     }
 
 
@@ -176,6 +190,7 @@ object CellAnalyzer {
             hypot(corners[3].x - corners[0].x, corners[3].y - corners[0].y),
             hypot(corners[2].x - corners[1].x, corners[2].y - corners[1].y)
         ).toInt()
+        if (width <= 0 || height <= 0) return Mat()
         val sourcePoints = MatOfPoint2f(*corners.toTypedArray())
         val destinationPoints = MatOfPoint2f(
             Point(0.0, 0.0), Point(width - 1.0, 0.0),
@@ -191,7 +206,7 @@ object CellAnalyzer {
     }
 
     /**
-     * Calculates the longest white line beginning at every pixel.
+     * Calculates the longest diagonal white line across all pixels (directions 1 through 9).
      *
      * Each direction is represented by one of the eleven points on the far
      * edges of a 6x6 square around the starting pixel:
@@ -205,37 +220,65 @@ object CellAnalyzer {
      *
      * The DP is evaluated from the top row downward because an upward path at
      * (row, column) depends on values at (row - deltaRow, column + deltaColumn),
-     * which have already been calculated in the rows above.
+     * where deltaRow is in 0..5. A flat 6-row ring buffer keeps JVM heap usage
+     * minimal (a single array instead of rows*cols DoubleArray allocations) while
+     * producing bit-identical results.
      */
-    private fun directionalDp(binary: Mat): Array<Array<DoubleArray>> {
-        val pixels = ByteArray(binary.rows() * binary.cols())
+    private fun directionalDpMaxLength(binary: Mat): Double {
+        val rows = binary.rows()
+        val cols = binary.cols()
+        if (rows <= 0 || cols <= 0) return 0.0
+        val pixels = ByteArray(rows * cols)
         binary.get(0, 0, pixels)
-        val dp = Array(binary.rows()) { Array(binary.cols()) { DoubleArray(11) } }
+        return directionalDpMaxLength(pixels, rows, cols)
+    }
+
+    internal fun directionalDpMaxLength(pixels: ByteArray, rows: Int, cols: Int): Double {
+        if (rows <= 0 || cols <= 0) return 0.0
+        val dirs = 11
+        val ringRows = 6
+        val rowStride = cols * dirs
+        val dp = DoubleArray(ringRows * rowStride)
+        var longestLine = 0.0
+
         // Each state first checks its local 5-pixel jump, then optionally joins
         // one of the neighboring directions at the jump's destination.
-        // Skip vertical(0) and horizontal(10) directions because they are mostly invalid.
-        for (row in 0 until binary.rows()) for (col in 0 until binary.cols()) for (direction in 1 until 11) {
-            val (dr, dc) = if (direction <= 5) 5 to direction else 4 - (direction - 6) to 5
-            val endRow = row - dr
-            val endCol = col + dc
-            if (endRow < 0 || endCol >= binary.cols()) continue
-            val (whitePixels, directLength) = whiteRun(pixels, binary.rows(), binary.cols(), row, col, endRow, endCol)
-            val stepCount = maxOf(kotlin.math.abs(dr), kotlin.math.abs(dc))
-            val stepLength = hypot(dr.toDouble(), dc.toDouble())
-            val continued = if (whitePixels == stepCount + 1) {
-                when (direction) {
-                    1 -> maxOf(dp[endRow][endCol][1], dp[endRow][endCol][2])
-                    10 -> maxOf(dp[endRow][endCol][9], dp[endRow][endCol][10])
-                    else -> maxOf(
-                        dp[endRow][endCol][direction - 1],
-                        dp[endRow][endCol][direction],
-                        dp[endRow][endCol][direction + 1]
-                    )
+        // Skip vertical(0) and horizontal(10) directions in the final max because they are mostly invalid.
+        for (row in 0 until rows) {
+            val curRowBase = (row % ringRows) * rowStride
+            dp.fill(0.0, curRowBase, curRowBase + rowStride)
+            for (col in 0 until cols) {
+                val curCellBase = curRowBase + col * dirs
+                for (direction in 1 until 11) {
+                    val dr = if (direction <= 5) 5 else 4 - (direction - 6)
+                    val dc = if (direction <= 5) direction else 5
+                    val endRow = row - dr
+                    val endCol = col + dc
+                    if (endRow < 0 || endCol >= cols) continue
+                    val (whitePixels, directLength) = whiteRun(pixels, rows, cols, row, col, endRow, endCol)
+                    val stepCount = maxOf(kotlin.math.abs(dr), kotlin.math.abs(dc))
+                    val stepLength = hypot(dr.toDouble(), dc.toDouble())
+                    val continued = if (whitePixels == stepCount + 1) {
+                        val endCellBase = (endRow % ringRows) * rowStride + endCol * dirs
+                        when (direction) {
+                            1 -> maxOf(dp[endCellBase + 1], dp[endCellBase + 2])
+                            10 -> maxOf(dp[endCellBase + 9], dp[endCellBase + 10])
+                            else -> maxOf(
+                                dp[endCellBase + direction - 1],
+                                dp[endCellBase + direction],
+                                dp[endCellBase + direction + 1]
+                            )
+                        }
+                    } else 0.0
+                    val value = maxOf(directLength, continued + stepLength)
+                    dp[curCellBase + direction] = value
+                    if (direction <= 9 && value > longestLine) {
+                        longestLine = value
+                    }
                 }
-            } else 0.0
-            dp[row][col][direction] = maxOf(directLength, continued + stepLength)
+            }
         }
-        return dp
+        return longestLine
     }
 
     /**
@@ -271,6 +314,7 @@ object CellAnalyzer {
         thresh: Mat,
         cell: TableCell,
     ): Double {
+        if (thresh.empty()) return 0.0
         val inner = innerCell(thresh, cell)
         val w = maxOf(
             hypot(inner.topRight.x - inner.topLeft.x, inner.topRight.y - inner.topLeft.y),
@@ -281,28 +325,37 @@ object CellAnalyzer {
             hypot(inner.bottomRight.x - inner.topRight.x, inner.bottomRight.y - inner.topRight.y)
         )
         val insetCell = shrinkCell(inner, horizontalPx = w * 0.03, verticalPx = h * 0.03)
-        val mask = Mat.zeros(thresh.size(), CvType.CV_8UC1)
         val quad = arrayOf(insetCell.topLeft, insetCell.topRight, insetCell.bottomRight, insetCell.bottomLeft)
 
-        // 4. Draw Polygons on Mask
-        val matOfPoint = MatOfPoint(*quad)
-        Imgproc.fillPoly(mask, listOf(matOfPoint), Scalar(255.0))
+        val minX = kotlin.math.floor(quad.minOf { it.x }).toInt().coerceIn(0, thresh.cols() - 1)
+        val maxX = kotlin.math.ceil(quad.maxOf { it.x }).toInt().coerceIn(minX, thresh.cols() - 1)
+        val minY = kotlin.math.floor(quad.minOf { it.y }).toInt().coerceIn(0, thresh.rows() - 1)
+        val maxY = kotlin.math.ceil(quad.maxOf { it.y }).toInt().coerceIn(minY, thresh.rows() - 1)
+        val roiW = maxX - minX + 1
+        val roiH = maxY - minY + 1
 
-        // 5. Count intersection
+        val threshRoi = thresh.submat(minY, maxY + 1, minX, maxX + 1)
+        val mask = Mat.zeros(roiH, roiW, CvType.CV_8UC1)
+        val shiftedQuad = quad.map { Point(it.x - minX, it.y - minY) }.toTypedArray()
+        val matOfPoint = MatOfPoint(*shiftedQuad)
         val evidence = Mat()
-        Core.bitwise_and(thresh, mask, evidence)
-        val inkPixelCount = Core.countNonZero(evidence)
-
-        // 4. Calculate the Area of the Quad
         val quad2f = MatOfPoint2f(*quad)
-        val area = Imgproc.contourArea(quad2f)
-
-        evidence.release()
-        mask.release()
-        quad2f.release()
-        matOfPoint.release()
-
-        return if (area > 0) (inkPixelCount / area) else 0.0
+        return try {
+            // Draw polygon on cropped ROI mask
+            Imgproc.fillPoly(mask, listOf(matOfPoint), Scalar(255.0))
+            // Count intersection inside ROI
+            Core.bitwise_and(threshRoi, mask, evidence)
+            val inkPixelCount = Core.countNonZero(evidence)
+            // Calculate the Area of the Quad
+            val area = Imgproc.contourArea(quad2f)
+            if (area > 0) (inkPixelCount / area) else 0.0
+        } finally {
+            evidence.release()
+            mask.release()
+            threshRoi.release()
+            quad2f.release()
+            matOfPoint.release()
+        }
     }
 
     /**
