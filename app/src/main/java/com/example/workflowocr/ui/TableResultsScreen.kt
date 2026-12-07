@@ -1258,6 +1258,7 @@ fun ProcessorRow.getRowStatus(isScheduleForToday: Boolean, settings: TableLayout
 
     return when {
         !hasValidTimes() && !isAbsent -> RowStatus.DANGER // if marked isAbsent then show as ABSENT
+        isManualEntry() && isRelevantButUltimatelyAbsent() -> RowStatus.ABSENT
         isManualEntry() -> RowStatus.MANUALLY_ADDED
         hasTimeRecentlyCrossed() && startTime != finishTime -> RowStatus.DANGER
         isExtraEmployee && hasValidTimes() -> RowStatus.NEUTRAL // !hasValidTimes() is already covered
