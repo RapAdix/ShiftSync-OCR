@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
             AppLog.eSafe("OpenCV", "Failed to load OpenCV")
         }
 
-        val originalBitmap = BitmapFactory.decodeResource(resources, R.drawable.secret_sample_7_nodpi)
+        val originalBitmap = BitmapFactory.decodeResource(resources, R.drawable.sample)
 
         setContent {
             CompositionLocalProvider(

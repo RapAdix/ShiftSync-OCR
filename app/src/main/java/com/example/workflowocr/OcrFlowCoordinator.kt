@@ -206,7 +206,7 @@ class OcrFlowCoordinator(
         val initialLayout = tableViewModel.activeLayout
         AppLog.iSafe(
             "ScanFlow",
-            "Extraction start: page=${activeScanningPage.name}, bitmap=${bitmap.width}x${bitmap.height}, cols=${initialLayout.nameCol}/${initialLayout.timeStartCol}/${initialLayout.timeEndCol}/team=${initialLayout.team}"
+            "Extraction start: build=${BuildConfig.BUILD_ID}, page=${activeScanningPage.name}, bitmap=${bitmap.width}x${bitmap.height}, cols=${initialLayout.nameCol}/${initialLayout.timeStartCol}/${initialLayout.timeEndCol}/team=${initialLayout.team}"
         )
         extractionJob?.cancel()
         clearManualDateRequest()

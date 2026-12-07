@@ -9,6 +9,32 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+fun resolveGitBuildId(): String {
+    val commitExec = providers.exec {
+        commandLine("git", "rev-parse", "--short", "HEAD")
+        isIgnoreExitValue = true
+    }
+    val commit = runCatching {
+        if (commitExec.result.get().exitValue == 0) {
+            commitExec.standardOutput.asText.get().trim()
+        } else {
+            ""
+        }
+    }.getOrDefault("")
+    if (commit.isBlank()) return "unknown"
+
+    val statusExec = providers.exec {
+        commandLine("git", "status", "--porcelain", "--untracked-files=no")
+        isIgnoreExitValue = true
+    }
+    val isDirty = runCatching {
+        statusExec.result.get().exitValue == 0 &&
+            statusExec.standardOutput.asText.get().isNotBlank()
+    }.getOrDefault(false)
+
+    return if (isDirty) "$commit-dirty" else commit
+}
+
 android {
     namespace = "com.example.workflowocr"
     compileSdk {
@@ -24,6 +50,7 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "BUILD_ID", "\"${resolveGitBuildId()}\"")
     }
 
     packaging {

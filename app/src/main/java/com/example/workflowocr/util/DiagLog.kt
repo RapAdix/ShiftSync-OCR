@@ -59,7 +59,7 @@ object DiagLog {
         log(
             "I",
             "DiagLog",
-            "App session started (v${BuildConfig.VERSION_NAME}, code=${BuildConfig.VERSION_CODE}, ${BuildConfig.FLAVOR}/${BuildConfig.BUILD_TYPE})"
+            "App session started (v${BuildConfig.VERSION_NAME}, code=${BuildConfig.VERSION_CODE}, ${BuildConfig.FLAVOR}/${BuildConfig.BUILD_TYPE}, build=${BuildConfig.BUILD_ID})"
         )
     }
 
@@ -95,6 +95,7 @@ object DiagLog {
         val ctx = appContext ?: return
         val report = buildString {
             appendLine("Timestamp: ${tsFormatter.format(Instant.now())}")
+            appendLine("Build: ${BuildConfig.BUILD_ID} (v${BuildConfig.VERSION_NAME}, code=${BuildConfig.VERSION_CODE}, ${BuildConfig.FLAVOR}/${BuildConfig.BUILD_TYPE})")
             appendLine("Thread: $threadName")
             var cur: Throwable? = throwable
             var depth = 0
@@ -226,6 +227,7 @@ object DiagLog {
         appendLine("=== DEVICE & APP INFO ===")
         appendLine("Version: ${BuildConfig.VERSION_NAME} (code=${BuildConfig.VERSION_CODE})")
         appendLine("Variant: ${BuildConfig.FLAVOR}/${BuildConfig.BUILD_TYPE}")
+        appendLine("Build: ${BuildConfig.BUILD_ID}")
         appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
         appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
         appendLine("ABIs: ${Build.SUPPORTED_ABIS.joinToString(", ")}")
