@@ -1,6 +1,5 @@
 package com.example.workflowocr.processing
 
-import android.graphics.PointF
 import com.example.workflowocr.TextProcessor
 import com.google.mlkit.vision.text.Text
 import java.util.Locale
@@ -32,6 +31,9 @@ object VlhTableExtractor {
     // that a boundary line will always prefer any available text-free whitespace over slicing through text.
     private const val CROSSING_LETTER_PENALTY = 3000.0
     private const val CROSSING_NUMERIC_PENALTY = 1000.0
+    // Strictly dominates any realistic number of row crossings (maxSearchRows * CROSSING_LETTER_PENALTY)
+    // while staying finite so fallback ranking still works if all candidates exceed outer text bounds.
+    private const val OUT_OF_BOUNDS_PENALTY = 10_000_000.0
     private const val INITIAL_ROW_HEIGHT_SAMPLE_FRACTION = 0.30
     // Preserve the header-derived row phase when early cells are blank; body text may otherwise
     // fit equally well one whole row away because the row spacing is repetitive.
@@ -46,9 +48,14 @@ object VlhTableExtractor {
     private const val SYNTHETIC_INDEX_MAX_ROW = 5
 
     /**
+     * Pure-Kotlin 2D point representing an OCR text quadrilateral corner.
+     */
+    data class Point2D(val x: Float, val y: Float)
+
+    /**
      * Represents a single OCR text element box with exact quadrilateral corner points.
      */
-    data class TextBox(val text: String, val corners: Array<PointF>) {
+    data class TextBox(val text: String, val corners: Array<Point2D>) {
         val centerX get() = corners.map { it.x }.average()
         val centerY get() = corners.map { it.y }.average()
         val left get() = corners.minOf { it.x }.toDouble()
@@ -77,7 +84,16 @@ object VlhTableExtractor {
         }
     }
 
-    private data class GcHeader(val left: Double, val right: Double, val bottom: Double)
+    private data class GcHeader(
+        val left: Double,
+        val right: Double,
+        val bottom: Double,
+        val top: Double,
+        val anchorLeft: Double = left,
+        val anchorRight: Double = right
+    ) {
+        val anchorCenterX get() = (anchorLeft + anchorRight) / 2.0
+    }
     private enum class ColumnKind { INDEX, POSITION, GC, OTHER }
     private data class Column(
         val index: Int,
@@ -130,23 +146,23 @@ object VlhTableExtractor {
     )
 
     private data class DeskewTransform(val angleRadians: Double, val centerX: Double, val centerY: Double) {
-        fun toDeskewed(point: PointF): PointF {
+        fun toDeskewed(point: Point2D): Point2D {
             val dx = point.x - centerX
             val dy = point.y - centerY
             val cosine = cos(angleRadians)
             val sine = sin(angleRadians)
-            return PointF(
+            return Point2D(
                 (centerX + cosine * dx + sine * dy).toFloat(),
                 (centerY - sine * dx + cosine * dy).toFloat()
             )
         }
 
-        fun toOriginal(point: PointF): PointF {
+        fun toOriginal(point: Point2D): Point2D {
             val dx = point.x - centerX
             val dy = point.y - centerY
             val cosine = cos(angleRadians)
             val sine = sin(angleRadians)
-            return PointF(
+            return Point2D(
                 (centerX + cosine * dx - sine * dy).toFloat(),
                 (centerY + sine * dx + cosine * dy).toFloat()
             )
@@ -192,6 +208,21 @@ object VlhTableExtractor {
     fun extract(
         visionText: Text
     ): ExtractedTable {
+        return extractFromBoxes(extractTextBoxes(visionText))
+    }
+
+    /**
+     * JVM-testable entry point accepting raw text and 8-element `[x0, y0, ..., x3, y3]` corner lists.
+     */
+    internal fun extractFromCornerLists(elements: List<Pair<String, List<Int>>>): ExtractedTable {
+        val boxes = elements.mapNotNull { (text, corners) ->
+            if (corners.size != 8) return@mapNotNull null
+            TextBox(text.trim(), Array(4) { i -> Point2D(corners[i * 2].toFloat(), corners[i * 2 + 1].toFloat()) })
+        }
+        return extractFromBoxes(boxes)
+    }
+
+    internal fun extractFromBoxes(originalBoxes: List<TextBox>): ExtractedTable {
         /*
          * Extraction in big steps:
          * 1. Read ML Kit's text boxes, estimate page rotation, and deskew their corner geometry.
@@ -207,9 +238,11 @@ object VlhTableExtractor {
          *    Finally, return the selected grid and draw-ready separator lines in original-image
          *    coordinates.
          */
+        if (originalBoxes.isEmpty()) {
+            throw IllegalStateException("No text detected in the image. Please ensure the camera is focused and lighting is sufficient.")
+        }
         val maxSearchRows = 150
 
-        val originalBoxes = extractTextBoxes(visionText)
         val deskew = estimateDeskew(originalBoxes)
         val boxes = originalBoxes.map { box -> box.copy(corners = Array(box.corners.size) { index -> deskew.toDeskewed(box.corners[index]) }) }
         val imageWidth = boxes.maxOfOrNull { it.right } ?: throw IllegalStateException("Cannot determine image width")
@@ -222,12 +255,18 @@ object VlhTableExtractor {
         // but inferred LP anchors still allow a header-driven tilted retry below.
         val tiltHeaders = if (usesHeaderDrivenLayout) headers else synthesizeMissingIndexHeaders(headers, preliminaryNumbers)
         val canRetryWithTilt = tiltHeaders.indexHeaders.size > 1 &&
-            tiltHeaders.positionHeaders.isNotEmpty() && tiltHeaders.gcMarkerHeaders.isNotEmpty()
+            tiltHeaders.positionHeaders.isNotEmpty() &&
+            (tiltHeaders.gcMarkerHeaders.isNotEmpty() || tiltHeaders.gcHeaders.isNotEmpty())
         fun buildColumns(allowTilt: Boolean): List<Column> = if (usesHeaderDrivenLayout) {
             buildHeaderDrivenLayout(boxes, headers, allowTilt)
         } else {
             check(headers.gcHeaders.isNotEmpty()) { "Could not recognize any GC/value headers in the detected header row." }
-            buildColumnLayout(headers.positionHeaders, headers.gcHeaders, preliminaryNumbers, imageWidth)
+            val completedGcHeaders = completeRepeatedGcHeaders(headers).map { anchor ->
+                headers.gcHeaders.firstOrNull {
+                    it.anchorLeft == anchor.left && it.anchorRight == anchor.right && it.bottom == anchor.bottom
+                } ?: GcHeader(anchor.left, anchor.right, anchor.bottom, anchor.top)
+            }.sortedBy { it.left }
+            buildColumnLayout(headers.positionHeaders, completedGcHeaders, preliminaryNumbers, imageWidth)
         }
 
         fun populate(columns: List<Column>): Array<Array<MutableList<PlacedText>>> {
@@ -240,9 +279,15 @@ object VlhTableExtractor {
         var finalRowCount = determineDynamicRowCount(rawGrid, emptyRowTolerance = CONSECUTIVE_EMPTY_ROWS_CUTOFF)
         var usedTiltedSeparators = false
 
-        // Retry with slanted separators only when later GC rows still have gaps;
-        // the first few rows are excluded because their GC cells may legitimately be blank.
-        if (canRetryWithTilt && hasEmptyGcAfterInitialRows(rawGrid, columns, finalRowCount)) {
+        // Retry with slanted separators when later GC rows have gaps OR when the vertical
+        // baseline separators slice through body text boxes (e.g. a slightly tilted position
+        // column drifting across a vertical boundary even while GC occupancy is full).
+        val baselineHeaderBottom = columns.mapNotNull { it.headerBottom }.maxOrNull() ?: boxes.minOf { it.top }
+        val baselineHasTextCrossings = separatorCrossingPenalty(
+            columns,
+            boxes.filter { it.top > baselineHeaderBottom }
+        ) > 0.0
+        if (canRetryWithTilt && (hasEmptyGcAfterInitialRows(rawGrid, columns, finalRowCount) || baselineHasTextCrossings)) {
             val tiltedColumns = buildHeaderDrivenLayout(boxes, tiltHeaders, allowTilt = true)
             val sameStructure = usesHeaderDrivenLayout || (
                 tiltedColumns.size >= columns.size &&
@@ -283,7 +328,7 @@ object VlhTableExtractor {
         for (r in 0 until finalRowCount) {
             for (c in columns.indices) {
                 rawGrid[r][c].forEach { pt ->
-                    val origDrawPoint = deskew.toOriginal(PointF(pt.boxLeft.toFloat(), (pt.boxTop - 15.0).toFloat()))
+                    val origDrawPoint = deskew.toOriginal(Point2D(pt.boxLeft.toFloat(), (pt.boxTop - 15.0).toFloat()))
                     placedCellBoxes.add(
                         PlacedCellBox(
                             row = r,
@@ -322,7 +367,7 @@ object VlhTableExtractor {
             .mapNotNull { element ->
                 val points = element.cornerPoints ?: return@mapNotNull null
                 if (points.size != 4) return@mapNotNull null
-                TextBox(element.text.trim(), Array(4) { i -> PointF(points[i].x.toFloat(), points[i].y.toFloat()) })
+                TextBox(element.text.trim(), Array(4) { i -> Point2D(points[i].x.toFloat(), points[i].y.toFloat()) })
             }
 
         if (boxes.isEmpty()) {
@@ -421,7 +466,7 @@ object VlhTableExtractor {
             val top = (bottom - typicalHeight).toFloat()
             val left = (centerX - typicalWidth / 2.0).toFloat()
             val right = (centerX + typicalWidth / 2.0).toFloat()
-            TextBox("LP", arrayOf(PointF(left, top), PointF(right, top), PointF(right, bottom), PointF(left, bottom)))
+            TextBox("LP", arrayOf(Point2D(left, top), Point2D(right, top), Point2D(right, bottom), Point2D(left, bottom)))
         }
         return headers.copy(indexHeaders = (lpHeaders + inferred).sortedBy { it.centerX })
     }
@@ -453,7 +498,7 @@ object VlhTableExtractor {
             // while never pushing the header bottom below the adjacent header row if early index numbers were blurred.
             val bottom = minOf(referenceBottom, candidates.minOf { it.top } - 1.0).toFloat()
             val top = (bottom - headerHeight).toFloat()
-            return TextBox("LP", arrayOf(PointF(left, top), PointF(right, top), PointF(right, bottom), PointF(left, bottom)))
+            return TextBox("LP", arrayOf(Point2D(left, top), Point2D(right, top), Point2D(right, bottom), Point2D(left, bottom)))
         }
 
         val leftRefBottom = labelled.minByOrNull { it.left }?.bottom ?: labelled.maxOf { it.bottom }
@@ -638,10 +683,21 @@ object VlhTableExtractor {
             }
             HeaderGap(left.right, effectiveRight, (left.bottom + right.top) / 2.0, (left.centerX + right.centerX) / 2.0)
         }
+        val firstLeft = minOf(bodyBoxes.minOfOrNull { it.left } ?: uniqueAnchors.first().left, uniqueAnchors.first().left) - 5.0
+        val lastRight = maxOf(bodyBoxes.maxOfOrNull { it.right } ?: uniqueAnchors.last().right, uniqueAnchors.last().right) + 5.0
+        // Keep internal separators inside the outer text bounds (firstLeft + 5.0 == leftmost text edge).
+        val minSeparatorX = firstLeft + 5.0
+        val maxSeparatorX = lastRight - 5.0
+        val bodyBottom = bodyBoxes.maxOf { it.bottom }
+
         // A photo taken at an angle makes the vertical separators converge towards a vanishing
         // point; their slopes then change linearly across the page. Fit that model globally first,
         // then let each separator refine its own slope in a small window around the prediction.
-        val predictedSlopes = if (allowTilt) fitPerspectiveSlopes(gaps, bodyBoxes) else DoubleArray(gaps.size)
+        val predictedSlopes = if (allowTilt) {
+            fitPerspectiveSlopes(gaps, bodyBoxes, minSeparatorX, maxSeparatorX)
+        } else {
+            DoubleArray(gaps.size)
+        }
 
         val cuts = gaps.mapIndexed { index, gap ->
             if (gap.isOpen) {
@@ -656,15 +712,16 @@ object VlhTableExtractor {
                     slopes = if (allowTilt) TILT_RETRY_SLOPES.map { it + predicted }.toDoubleArray() else doubleArrayOf(0.0),
                     predictedSlope = predicted,
                     leftKind = leftKind,
-                    rightKind = rightKind
+                    rightKind = rightKind,
+                    minBottomX = minSeparatorX,
+                    maxBottomX = maxSeparatorX,
+                    bodyBottom = bodyBottom
                 )
             } else {
                 ColumnBoundary(gap.fallbackX, referenceY = gap.referenceY)
             }
         }
 
-        val firstLeft = minOf(bodyBoxes.minOfOrNull { it.left } ?: uniqueAnchors.first().left, uniqueAnchors.first().left) - 5.0
-        val lastRight = maxOf(bodyBoxes.maxOfOrNull { it.right } ?: uniqueAnchors.last().right, uniqueAnchors.last().right) + 5.0
         val boundaries = listOf(ColumnBoundary(firstLeft)) + cuts + listOf(ColumnBoundary(lastRight))
 
         return uniqueAnchors.mapIndexed { index, anchor ->
@@ -681,7 +738,10 @@ object VlhTableExtractor {
         slopes: DoubleArray,
         predictedSlope: Double = 0.0,
         leftKind: ColumnKind = ColumnKind.OTHER,
-        rightKind: ColumnKind = ColumnKind.OTHER
+        rightKind: ColumnKind = ColumnKind.OTHER,
+        minBottomX: Double = Double.NEGATIVE_INFINITY,
+        maxBottomX: Double = Double.POSITIVE_INFINITY,
+        bodyBottom: Double = referenceY
     ): ColumnBoundary {
         if (right <= left) return ColumnBoundary((left + right) / 2.0, referenceY = referenceY)
 
@@ -703,9 +763,11 @@ object VlhTableExtractor {
                         if (box.text.any { it.isLetter() }) CROSSING_LETTER_PENALTY else CROSSING_NUMERIC_PENALTY
                     } else 0.0
                 }
+                val bottomX = boundary.xAt(bodyBottom)
+                val boundsPenalty = if (bottomX < minBottomX || bottomX > maxBottomX) OUT_OF_BOUNDS_PENALTY else 0.0
                 val positionPenalty = abs(x - preferredX) / (right - left)
                 val tiltPenalty = abs(slope - predictedSlope) * 0.25
-                boundary to (crossingPenalty + positionPenalty + tiltPenalty)
+                boundary to (crossingPenalty + boundsPenalty + positionPenalty + tiltPenalty)
             }
         }.minByOrNull { it.second }!!.first
     }
@@ -716,7 +778,12 @@ object VlhTableExtractor {
      * gap's best text-free cost is tabulated per slope once, then all (slopeLeft, slopeRight)
      * pairs are scored jointly so a single noisy gap cannot pick an inconsistent angle.
      */
-    private fun fitPerspectiveSlopes(gaps: List<HeaderGap>, bodyBoxes: List<TextBox>): DoubleArray {
+    private fun fitPerspectiveSlopes(
+        gaps: List<HeaderGap>,
+        bodyBoxes: List<TextBox>,
+        minBottomX: Double = Double.NEGATIVE_INFINITY,
+        maxBottomX: Double = Double.POSITIVE_INFINITY
+    ): DoubleArray {
         val openIndices = gaps.indices.filter { gaps[it].isOpen }
         if (openIndices.size < 2) return DoubleArray(gaps.size)
 
@@ -737,7 +804,9 @@ object VlhTableExtractor {
                             if (box.text.any { it.isLetter() }) CROSSING_LETTER_PENALTY else CROSSING_NUMERIC_PENALTY
                         } else 0.0
                     }
-                    crossingPenalty + abs(x - gap.center) / (gap.right - gap.left)
+                    val bottomX = boundary.xAt(bodyBottom)
+                    val boundsPenalty = if (bottomX < minBottomX || bottomX > maxBottomX) OUT_OF_BOUNDS_PENALTY else 0.0
+                    crossingPenalty + boundsPenalty + abs(x - gap.center) / (gap.right - gap.left)
                 }
             }
         }
@@ -841,8 +910,8 @@ object VlhTableExtractor {
             .distinct()
             .filter { it.xAtReferenceY.isFinite() && it.xAtReferenceY != Double.MAX_VALUE }
             .map { boundary ->
-                val start = deskew.toOriginal(PointF(boundary.xAt(firstY).toFloat(), firstY.toFloat()))
-                val end = deskew.toOriginal(PointF(boundary.xAt(lastY).toFloat(), lastY.toFloat()))
+                val start = deskew.toOriginal(Point2D(boundary.xAt(firstY).toFloat(), firstY.toFloat()))
+                val end = deskew.toOriginal(Point2D(boundary.xAt(lastY).toFloat(), lastY.toFloat()))
                 SeparatorLine(start.x.toDouble(), start.y.toDouble(), end.x.toDouble(), end.y.toDouble())
             }
     }
@@ -855,12 +924,12 @@ object VlhTableExtractor {
     private fun completeRepeatedGcHeaders(headers: HeaderInfo): List<HeaderAnchor> {
         val indexHeaders = headers.indexHeaders.sortedBy { it.centerX }
         val positionHeaders = headers.positionHeaders.sortedBy { it.centerX }
-        val detectedGcHeaders = headers.gcMarkerHeaders.sortedBy { it.centerX }
+        val detectedGcHeaders = headers.gcHeaders.sortedBy { it.anchorCenterX }
         if (positionHeaders.isEmpty() || detectedGcHeaders.isEmpty()) {
-            return detectedGcHeaders.map { HeaderAnchor(ColumnKind.GC, it.left, it.right, it.top, it.bottom) }
+            return detectedGcHeaders.map { HeaderAnchor(ColumnKind.GC, it.anchorLeft, it.anchorRight, it.top, it.bottom) }
         }
 
-        data class Group(val position: TextBox, val gc: TextBox?)
+        data class Group(val position: TextBox, val gc: GcHeader?)
 
         val groups = if (indexHeaders.size >= positionHeaders.size) {
             indexHeaders.mapIndexedNotNull { index, lpHeader ->
@@ -870,34 +939,34 @@ object VlhTableExtractor {
                     .minByOrNull { it.centerX }
                     ?: return@mapIndexedNotNull null
                 val gc = detectedGcHeaders
-                    .filter { it.centerX > position.centerX && it.centerX < nextLpX }
-                    .minByOrNull { it.centerX }
+                    .filter { it.anchorCenterX > position.centerX && it.anchorCenterX < nextLpX }
+                    .minByOrNull { it.anchorCenterX }
                 Group(position, gc)
             }
         } else {
             positionHeaders.mapIndexed { index, position ->
                 val nextPosX = positionHeaders.getOrNull(index + 1)?.left ?: Double.POSITIVE_INFINITY
                 val gc = detectedGcHeaders
-                    .filter { it.centerX > position.centerX && it.centerX < nextPosX }
-                    .minByOrNull { it.centerX }
+                    .filter { it.anchorCenterX > position.centerX && it.anchorCenterX < nextPosX }
+                    .minByOrNull { it.anchorCenterX }
                 Group(position, gc)
             }
         }
         val knownOffsets = groups.mapNotNull { group ->
-            group.gc?.let { it.centerX - group.position.centerX }
+            group.gc?.let { it.anchorCenterX - group.position.centerX }
         }
         if (knownOffsets.isEmpty()) {
-            return detectedGcHeaders.map { HeaderAnchor(ColumnKind.GC, it.left, it.right, it.top, it.bottom) }
+            return detectedGcHeaders.map { HeaderAnchor(ColumnKind.GC, it.anchorLeft, it.anchorRight, it.top, it.bottom) }
         }
 
         val typicalOffset = median(knownOffsets)
         val knownBottomOffsets = groups.mapNotNull { group ->
             group.gc?.let { it.bottom - group.position.bottom }
         }
-        val typicalWidth = median(detectedGcHeaders.map { it.right - it.left })
-        val typicalHeight = median(detectedGcHeaders.map { it.bottom - it.top })
+        val typicalWidth = median(detectedGcHeaders.map { it.anchorRight - it.anchorLeft })
+        val typicalHeight = median(detectedGcHeaders.map { (it.bottom - it.top).coerceAtLeast(1.0) })
         val detectedAnchors = detectedGcHeaders.map {
-            HeaderAnchor(ColumnKind.GC, it.left, it.right, it.top, it.bottom)
+            HeaderAnchor(ColumnKind.GC, it.anchorLeft, it.anchorRight, it.top, it.bottom)
         }.toMutableList()
 
         groups.filter { it.gc == null }.forEach { group ->
@@ -1119,14 +1188,20 @@ object VlhTableExtractor {
                 result += GcHeader(
                     left = box.left,
                     right = start.right,
-                    bottom = maxOf(box.bottom, start.bottom)
+                    bottom = maxOf(box.bottom, start.bottom),
+                    top = minOf(box.top, start.top),
+                    anchorLeft = box.left,
+                    anchorRight = start.right
                 )
             } else {
                 val gcWidth = box.right - box.left
                 result += GcHeader(
                     left = box.left - gcWidth * 0.5,
                     right = box.right + gcWidth * 0.5,
-                    bottom = box.bottom
+                    bottom = box.bottom,
+                    top = box.top,
+                    anchorLeft = box.left,
+                    anchorRight = box.right
                 )
             }
         }
@@ -1344,10 +1419,10 @@ object VlhTableExtractor {
                 result[mergeIndex] = TextBox(
                     "${previous.text} ${next.text}",
                     arrayOf(
-                        PointF(minX, minY),
-                        PointF(maxX, minY),
-                        PointF(maxX, maxY),
-                        PointF(minX, maxY)
+                        Point2D(minX, minY),
+                        Point2D(maxX, minY),
+                        Point2D(maxX, maxY),
+                        Point2D(minX, maxY)
                     )
                 )
             } else result += next
