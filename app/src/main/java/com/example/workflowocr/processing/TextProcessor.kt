@@ -16,6 +16,8 @@ import kotlinx.coroutines.withContext
 import org.opencv.core.Rect
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -231,6 +233,16 @@ object TextProcessor {
         canvas.drawBitmap(source, 0f, 0f, null)
         source.recycle()
         return padded
+    }
+
+    /**
+     * Runs ML Kit text recognition on [bitmap] using the shared long-lived [recognizer].
+     * Throws on ML Kit failure so callers can handle or report errors explicitly.
+     */
+    suspend fun recognizeBitmap(bitmap: Bitmap): Text = suspendCancellableCoroutine { continuation ->
+        recognizer.process(InputImage.fromBitmap(bitmap, 0))
+            .addOnSuccessListener { continuation.resume(it) }
+            .addOnFailureListener { continuation.resumeWithException(it) }
     }
 
     private suspend fun recognize(inputImage: InputImage): Text? =

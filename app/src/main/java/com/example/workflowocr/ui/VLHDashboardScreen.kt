@@ -124,11 +124,8 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 enum class DayType(@androidx.annotation.StringRes val displayNameRes: Int) {
     WEEKDAY(R.string.vlh_daytype_weekday),
@@ -441,15 +438,7 @@ class VlhWorkflowCoordinator(
 
         backgroundScope.launch {
             try {
-                val recognizer = com.google.mlkit.vision.text.TextRecognition.getClient(
-                    com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS
-                )
-                val visionText = suspendCancellableCoroutine { continuation ->
-                    recognizer.process(com.google.mlkit.vision.common.InputImage.fromBitmap(bitmap, 0))
-                        .addOnSuccessListener { continuation.resume(it) }
-                        .addOnFailureListener { continuation.resumeWithException(it) }
-                }
-                recognizer.close()
+                val visionText = TextProcessor.recognizeBitmap(bitmap)
 
                 val extraction = com.example.workflowocr.processing.VlhTableExtractor.extract(visionText)
                 val table = extraction.rows
@@ -480,8 +469,6 @@ class VlhWorkflowCoordinator(
                     throw IllegalStateException("No numeric values could be extracted from the detected GC columns. Please check image quality and table headings.")
                 }
 
-                val updatedTable = VlhTableState(type = dayType, columns = newColumns)
-                viewModel.storageManager.saveVlhTable(updatedTable)
                 withContext(Dispatchers.Default) {
                     viewModel.storageManager.saveVlhTableSnippets(
                         dayType = dayType,
@@ -490,6 +477,21 @@ class VlhWorkflowCoordinator(
                         targetColumnCount = VlhTableState.TOTAL_COLUMNS
                     )
                 }
+
+                val snippetPathsByColumn = newColumns.map { col ->
+                    viewModel.storageManager.getVlhColumnSnippetPaths(dayType, col.id, col.scannedRows.size)
+                }
+                val reOcrResult = com.example.workflowocr.processing.VlhCellReOcr.refineColumns(
+                    columns = newColumns,
+                    snippetPathsByColumn = snippetPathsByColumn
+                )
+                AppLog.iSafe(
+                    "VLH_SCAN",
+                    "Second-pass cell re-OCR checked=${reOcrResult.checkedCells}, updated=${reOcrResult.updatedCells} in ${reOcrResult.elapsedMs}ms"
+                )
+
+                val updatedTable = VlhTableState(type = dayType, columns = reOcrResult.columns)
+                viewModel.storageManager.saveVlhTable(updatedTable)
 
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
