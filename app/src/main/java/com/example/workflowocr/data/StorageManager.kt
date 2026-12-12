@@ -3,10 +3,16 @@ package com.example.workflowocr
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Build
+import com.example.workflowocr.processing.VlhTableExtractor
 import com.example.workflowocr.util.AppLog
+import kotlin.math.roundToInt
 import androidx.core.content.FileProvider
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -51,6 +57,7 @@ class StorageManager(private val context: Context) {
             AppLog.iSafe("StorageCleanup", "Removed ${cleanup.filesRemoved} loose files and ${cleanup.foldersRemoved} broken folders; failures=${cleanup.failures}")
             purgeExpiredSensitiveData()
             purgeTempCameraCache()
+            purgeVlhSnippetCache()
         } catch (e: Exception) {
             AppLog.eSafe("Storage", "Initialization data purge failed", e)
         }
@@ -229,8 +236,9 @@ class StorageManager(private val context: Context) {
             preferences.remove(WEEKEND_TABLE_KEY)
         }
 
-        // 3. Also purge any leftover temporary camera scan files
+        // 3. Also purge any leftover temporary camera scan files and ephemeral VLH snippets
         purgeTempCameraCache()
+        purgeVlhSnippetCache()
     }
 
     /**
@@ -655,6 +663,153 @@ class StorageManager(private val context: Context) {
                     "Failed to delete temp image URI via ContentResolver: $uri"
                 }
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Ephemeral VLH GC-Cell Snippets (cached in internal cacheDir, wiped on restart)
+    // -------------------------------------------------------------------------
+
+    private fun getVlhSnippetsRootDir(): File = File(context.cacheDir, "vlh_snippets")
+
+    /**
+     * Deletes all ephemeral VLH GC-cell snippets from internal cache (called on app startup
+     * and when clearing user data).
+     */
+    fun purgeVlhSnippetCache() {
+        val root = getVlhSnippetsRootDir()
+        if (root.exists()) {
+            try {
+                root.deleteRecursively()
+            } catch (e: Exception) {
+                AppLog.wSafe("StorageCleanup", "Failed to purge VLH snippet cache", e)
+            }
+        }
+    }
+
+    /**
+     * Removes ephemeral snippets for a single VLH column (e.g. when rescanned with single-column camera).
+     */
+    fun clearVlhColumnSnippets(dayType: DayType, columnIndex: Int) {
+        val colDir = File(File(getVlhSnippetsRootDir(), dayType.name), "col_$columnIndex")
+        if (colDir.exists()) {
+            try {
+                colDir.deleteRecursively()
+            } catch (e: Exception) {
+                AppLog.wSafe("StorageCleanup", "Failed to clear VLH column snippets", e)
+            }
+        }
+    }
+
+    /**
+     * Crops uniform-size, upright JPEG snippets for every GC cell of a successfully extracted
+     * VLH table into internal cache (`cacheDir/vlh_snippets/<dayType>/col_<c>/row_<r>.jpg`).
+     * Never stores the full VLH photo on disk.
+     */
+    fun saveVlhTableSnippets(
+        dayType: DayType,
+        sourceBitmap: Bitmap,
+        extraction: VlhTableExtractor.ExtractedTable,
+        targetColumnCount: Int
+    ) {
+        val dayDir = File(getVlhSnippetsRootDir(), dayType.name)
+        if (dayDir.exists()) {
+            dayDir.deleteRecursively()
+        }
+        val rects = extraction.gcCellCropRects
+        if (rects.isEmpty()) return
+
+        val sample = rects.first()
+        val aspect = (sample.width / sample.height.coerceAtLeast(1.0)).coerceIn(1.8, 3.2)
+        val outHeight = 88
+        val outWidth = (outHeight * aspect).roundToInt().coerceIn(160, 280)
+
+        val rectsByCol = rects.groupBy { it.col }
+        val outBitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(outBitmap)
+        val matrix = Matrix()
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        var savedCount = 0
+
+        try {
+            for (colIdx in 0 until targetColumnCount) {
+                val gcTableCol = extraction.gcColumnIndices.getOrNull(colIdx) ?: continue
+                val colRects = rectsByCol[gcTableCol].orEmpty()
+                if (colRects.isEmpty()) continue
+                val colDir = File(dayDir, "col_$colIdx").apply { mkdirs() }
+
+                for (rect in colRects) {
+                    val scale = minOf(
+                        outWidth.toFloat() / rect.width.toFloat().coerceAtLeast(1f),
+                        outHeight.toFloat() / rect.height.toFloat().coerceAtLeast(1f)
+                    )
+                    matrix.reset()
+                    matrix.postTranslate(-rect.centerX.toFloat(), -rect.centerY.toFloat())
+                    if (rect.deskewAngleDegrees != 0.0) {
+                        matrix.postRotate(-rect.deskewAngleDegrees.toFloat())
+                    }
+                    matrix.postScale(scale, scale)
+                    matrix.postTranslate(outWidth / 2f, outHeight / 2f)
+
+                    canvas.drawColor(Color.WHITE)
+                    canvas.drawBitmap(sourceBitmap, matrix, paint)
+
+                    val outFile = File(colDir, "row_${rect.row}.jpg")
+                    FileOutputStream(outFile).use { fos ->
+                        outBitmap.compress(Bitmap.CompressFormat.JPEG, 85, fos)
+                    }
+                    savedCount++
+                }
+            }
+            AppLog.iSafe("VLH_SNIPPETS", "Saved $savedCount ephemeral VLH cell snippets for ${dayType.name} (${outWidth}x${outHeight})")
+        } catch (e: Exception) {
+            AppLog.wSafe("VLH_SNIPPETS", "Failed while saving VLH cell snippets", e)
+        } finally {
+            outBitmap.recycle()
+        }
+    }
+
+    /**
+     * Returns ephemeral snippet file paths aligned to `[0 until rowCount]` for the given VLH column.
+     */
+    fun getVlhColumnSnippetPaths(dayType: DayType, columnIndex: Int, rowCount: Int): List<String?> {
+        val colDir = File(File(getVlhSnippetsRootDir(), dayType.name), "col_$columnIndex")
+        if (!colDir.exists()) return List(rowCount) { null }
+        return List(rowCount) { row ->
+            File(colDir, "row_$row.jpg").takeIf { it.exists() }?.absolutePath
+        }
+    }
+
+    /**
+     * Re-indexes surviving ephemeral snippet files after rows are inserted or deleted in the
+     * VLH column editor so reopening the column keeps snippets aligned to their rows.
+     */
+    fun syncVlhColumnSnippets(dayType: DayType, columnIndex: Int, survivingPaths: List<String?>) {
+        val dayDir = File(getVlhSnippetsRootDir(), dayType.name)
+        val colDir = File(dayDir, "col_$columnIndex")
+        if (survivingPaths.all { it == null }) {
+            if (colDir.exists()) colDir.deleteRecursively()
+            return
+        }
+        val tmpDir = File(dayDir, "col_${columnIndex}_tmp_${System.nanoTime()}").apply { mkdirs() }
+        try {
+            survivingPaths.forEachIndexed { newRow, oldPath ->
+                val src = oldPath?.let { File(it) } ?: return@forEachIndexed
+                if (src.exists()) {
+                    src.copyTo(File(tmpDir, "row_$newRow.jpg"), overwrite = true)
+                }
+            }
+            if (colDir.exists()) colDir.deleteRecursively()
+            if (!tmpDir.renameTo(colDir)) {
+                colDir.mkdirs()
+                tmpDir.listFiles().orEmpty().forEach { f ->
+                    f.copyTo(File(colDir, f.name), overwrite = true)
+                }
+                tmpDir.deleteRecursively()
+            }
+        } catch (e: Exception) {
+            AppLog.wSafe("VLH_SNIPPETS", "Failed to sync VLH column snippets", e)
+            tmpDir.deleteRecursively()
         }
     }
 }

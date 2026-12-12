@@ -126,6 +126,21 @@ object VlhTableExtractor {
         val text: String
     )
 
+    /**
+     * Uniform-size crop region for a single GC cell in original-image coordinates.
+     * [width] and [height] are expressed in deskewed image pixels; rotating around
+     * ([centerX], [centerY]) by -[deskewAngleDegrees] yields an upright cell snippet.
+     */
+    data class CellCropRect(
+        val row: Int,
+        val col: Int,
+        val centerX: Double,
+        val centerY: Double,
+        val width: Double,
+        val height: Double,
+        val deskewAngleDegrees: Double
+    )
+
     data class ExtractedTable(
         val rows: Array<Array<String>>,
         val gcColumnIndices: List<Int>,
@@ -133,10 +148,24 @@ object VlhTableExtractor {
         val columnSeparatorLines: List<SeparatorLine> = emptyList(),
         val deskewAngleDegrees: Double = 0.0,
         val usedTiltedSeparators: Boolean = false,
-        val placedCellBoxes: List<PlacedCellBox> = emptyList()
+        val placedCellBoxes: List<PlacedCellBox> = emptyList(),
+        val gcCellCropRects: List<CellCropRect> = emptyList()
     )
-    private data class PlacedText(val row: Int, val y: Double, val text: String, val boxTop: Double = 0.0, val boxLeft: Double = 0.0)
+    private data class PlacedText(
+        val row: Int,
+        val y: Double,
+        val text: String,
+        val boxTop: Double = 0.0,
+        val boxLeft: Double = 0.0,
+        val boxRight: Double = boxLeft,
+        val boxBottom: Double = boxTop
+    )
     private data class LocalTrack(val rowOneY: Double, val rowHeightScale: Double)
+    private class PopulatedGrid(
+        val grid: Array<Array<MutableList<PlacedText>>>,
+        val trajectory: RowTrajectory,
+        val tracks: Map<Int, LocalTrack>
+    )
 
     private data class HeaderInfo(
         val positionHeaders: List<TextBox>,
@@ -269,13 +298,14 @@ object VlhTableExtractor {
             buildColumnLayout(headers.positionHeaders, completedGcHeaders, preliminaryNumbers, imageWidth)
         }
 
-        fun populate(columns: List<Column>): Array<Array<MutableList<PlacedText>>> {
+        fun populate(columns: List<Column>): PopulatedGrid {
             val trajectory = computeRowTrajectories(preliminaryNumbers, columns, maxSearchRows)
             return populateRawGrid(boxes, columns, trajectory, maxSearchRows)
         }
 
         var columns = buildColumns(allowTilt = false)
-        var rawGrid = populate(columns)
+        var populated = populate(columns)
+        var rawGrid = populated.grid
         var finalRowCount = determineDynamicRowCount(rawGrid, emptyRowTolerance = CONSECUTIVE_EMPTY_ROWS_CUTOFF)
         var usedTiltedSeparators = false
 
@@ -294,7 +324,8 @@ object VlhTableExtractor {
                     tiltedColumns.count { it.kind == ColumnKind.GC } >= columns.count { it.kind == ColumnKind.GC }
                 )
             if (sameStructure) {
-                val tiltedGrid = populate(tiltedColumns)
+                val tiltedPopulated = populate(tiltedColumns)
+                val tiltedGrid = tiltedPopulated.grid
                 val tiltedRowCount = determineDynamicRowCount(tiltedGrid, emptyRowTolerance = CONSECUTIVE_EMPTY_ROWS_CUTOFF)
                 val tiltedScore = gcCoverageScore(tiltedGrid, tiltedColumns, tiltedRowCount)
                 val baselineScore = gcCoverageScore(rawGrid, columns, finalRowCount)
@@ -310,6 +341,7 @@ object VlhTableExtractor {
                     (tiltedScore == baselineScore && tiltedReducesTextCrossings)
                 ) {
                     columns = tiltedColumns
+                    populated = tiltedPopulated
                     rawGrid = tiltedGrid
                     finalRowCount = tiltedRowCount
                     usedTiltedSeparators = true
@@ -348,6 +380,16 @@ object VlhTableExtractor {
             return ExtractedTable(emptyArray(), gcColumnIndices, columnBounds, separatorLines, deskewDegrees, usedTiltedSeparators, placedCellBoxes)
         }
 
+        val gcCellCropRects = computeGcCellCropRects(
+            columns = columns,
+            rawGrid = rawGrid,
+            trajectory = populated.trajectory,
+            tracks = populated.tracks,
+            finalRowCount = finalRowCount,
+            deskew = deskew,
+            deskewDegrees = deskewDegrees
+        )
+
         return ExtractedTable(
             buildFinalTable(rawGrid, finalRowCount, columns.size),
             gcColumnIndices,
@@ -355,7 +397,8 @@ object VlhTableExtractor {
             separatorLines,
             deskewDegrees,
             usedTiltedSeparators,
-            placedCellBoxes
+            placedCellBoxes,
+            gcCellCropRects
         )
     }
 
@@ -917,6 +960,111 @@ object VlhTableExtractor {
     }
 
     /**
+     * Computes a uniform-size crop rectangle for every GC cell (including empty/'0' rows and
+     * abnormally wide OCR boxes) in original-image coordinates.
+     *
+     * What counts as a "normal-width" OCR box:
+     * - Any detected box with `width` in `1.0 .. (2.2 * medianGcTextWidth)`. Narrow boxes such as
+     *   single digits ("0", "4") ARE normal-width and keep their own horizontal center.
+     * - Only cells with NO detected OCR box at all (`cell.isEmpty()`) OR cells with an abnormally
+     *   wide box (`width > 2.2 * medianGcTextWidth`, e.g., when a GC number was merged with
+     *   neighboring noise or column text) are anchored to the closest normal-width GC box in a
+     *   row above (falling back to the closest row below for top rows), projected along the
+     *   column's perspective slope.
+     */
+    private fun computeGcCellCropRects(
+        columns: List<Column>,
+        rawGrid: Array<Array<MutableList<PlacedText>>>,
+        trajectory: RowTrajectory,
+        tracks: Map<Int, LocalTrack>,
+        finalRowCount: Int,
+        deskew: DeskewTransform,
+        deskewDegrees: Double
+    ): List<CellCropRect> {
+        val gcColumns = columns.filter { it.kind == ColumnKind.GC }
+        if (gcColumns.isEmpty() || finalRowCount <= 0 || trajectory.rowCenters.isEmpty()) return emptyList()
+
+        val uniformHeight = (trajectory.rowHeight * 1.20).coerceAtLeast(12.0)
+        val allGcWidths = mutableListOf<Double>()
+        for (col in gcColumns) {
+            for (r in 0 until finalRowCount) {
+                val cell = rawGrid[r][col.index]
+                if (cell.isNotEmpty()) {
+                    val w = cell.maxOf { it.boxRight } - cell.minOf { it.boxLeft }
+                    if (w > 1.0) allGcWidths += w
+                }
+            }
+        }
+        val typicalTextWidth = if (allGcWidths.isNotEmpty()) median(allGcWidths) else uniformHeight * 1.4
+        val maxNormalTextWidth = typicalTextWidth * 2.2
+
+        val midY = trajectory.rowCenters.getOrElse(finalRowCount / 2) { trajectory.rowCenters.first() }
+        val colWidths = gcColumns.map { it.right.xAt(midY) - it.left.xAt(midY) }.filter { it.isFinite() && it > 0.0 }
+        val typicalColWidth = if (colWidths.isNotEmpty()) median(colWidths) else typicalTextWidth * 2.5
+        val uniformWidth = maxOf(typicalTextWidth * 2.0, uniformHeight * 2.4)
+            .coerceAtMost(maxOf(typicalColWidth * 1.05, uniformHeight * 2.0))
+
+        data class RowAnchor(val row: Int, val centerX: Double, val centerY: Double)
+
+        val result = mutableListOf<CellCropRect>()
+        for (col in gcColumns) {
+            val track = tracks[col.index] ?: LocalTrack(trajectory.rowCenters.first(), 1.0)
+            val colSlope = if (col.left.slope.isFinite() && col.right.slope.isFinite()) {
+                (col.left.slope + col.right.slope) / 2.0
+            } else 0.0
+
+            val normalAnchors = mutableListOf<RowAnchor>()
+            val normalAnchorsByRow = mutableMapOf<Int, RowAnchor>()
+            for (r in 0 until finalRowCount) {
+                val cell = rawGrid[r][col.index]
+                if (cell.isEmpty()) continue
+                val cellLeft = cell.minOf { it.boxLeft }
+                val cellRight = cell.maxOf { it.boxRight }
+                val cellWidth = cellRight - cellLeft
+                if (cellWidth in 1.0..maxNormalTextWidth) {
+                    val anchor = RowAnchor(r, (cellLeft + cellRight) / 2.0, cell.map { it.y }.average())
+                    normalAnchors += anchor
+                    normalAnchorsByRow[r] = anchor
+                }
+            }
+
+            for (r in 0 until finalRowCount) {
+                val baseRowY = trajectory.rowCenters.getOrElse(r) {
+                    trajectory.rowCenters.last() + (r - trajectory.rowCenters.lastIndex) * trajectory.rowHeight
+                }
+                val trackY = track.rowOneY + (baseRowY - trajectory.rowCenters.first()) * track.rowHeightScale
+                val cell = rawGrid[r][col.index]
+                val centerY = if (cell.isNotEmpty()) cell.map { it.y }.average() else trackY
+
+                val ownAnchor = normalAnchorsByRow[r]
+                val centerX = if (ownAnchor != null) {
+                    ownAnchor.centerX
+                } else {
+                    val refAnchor = normalAnchors.lastOrNull { it.row < r }
+                        ?: normalAnchors.firstOrNull { it.row > r }
+                    if (refAnchor != null) {
+                        refAnchor.centerX + colSlope * (centerY - refAnchor.centerY)
+                    } else {
+                        (col.left.xAt(centerY) + col.right.xAt(centerY)) / 2.0
+                    }
+                }
+
+                val origCenter = deskew.toOriginal(Point2D(centerX.toFloat(), centerY.toFloat()))
+                result += CellCropRect(
+                    row = r,
+                    col = col.index,
+                    centerX = origCenter.x.toDouble(),
+                    centerY = origCenter.y.toDouble(),
+                    width = uniformWidth,
+                    height = uniformHeight,
+                    deskewAngleDegrees = deskewDegrees
+                )
+            }
+        }
+        return result
+    }
+
+    /**
      * Repeated VLH headers follow LP -> position -> GC. If OCR misses a GC label, infer that
      * header's location from the median position-to-GC offset of the other repeated groups.
      * This restores a column anchor without assuming a fixed number of groups or table width.
@@ -1073,8 +1221,9 @@ object VlhTableExtractor {
         columns: List<Column>,
         trajectory: RowTrajectory,
         maxSearchRows: Int
-    ): Array<Array<MutableList<PlacedText>>> {
+    ): PopulatedGrid {
         val rawGrid = Array(maxSearchRows) { Array(columns.size) { mutableListOf<PlacedText>() } }
+        val tracks = mutableMapOf<Int, LocalTrack>()
         val leftHeaderBottom = columns.firstOrNull { it.index == 1 }?.headerBottom
 
         columns.forEach { column ->
@@ -1095,6 +1244,7 @@ object VlhTableExtractor {
             val track = if (indexedColumn) LocalTrack(localRowOneY, 1.0) else fitLocalTrack(
                 mergedBoxes, localRowOneY, localRowHeight, rowCenters
             )
+            tracks[column.index] = track
             val placed = if (indexedColumn) {
                 // Use local Y geometry to place index labels. Their recognized number is only
                 // a sanity check, so one OCR mistake cannot shift this or subsequent rows.
@@ -1104,21 +1254,21 @@ object VlhTableExtractor {
                     val row = nearestTrajectoryRow(box.centerY, rowCenters, localRowHeight)
                         ?: return@mapNotNull null
                     if (abs(number - (row + 1)) > 1) return@mapNotNull null
-                    PlacedText(row, box.centerY, box.text, box.top, box.left)
+                    PlacedText(row, box.centerY, box.text, box.top, box.left, box.right, box.bottom)
                 }.groupBy { it.row }.mapNotNull { (row, candidates) ->
                     candidates.minByOrNull { abs(it.y - rowCenters[row]) }
                 }
             } else {
                 mergedBoxes.mapNotNull { box ->
                     val targetRow = nearestLocalRow(box.centerY, track, rowCenters, localRowHeight) ?: return@mapNotNull null
-                    PlacedText(targetRow, box.centerY, box.text, box.top, box.left)
+                    PlacedText(targetRow, box.centerY, box.text, box.top, box.left, box.right, box.bottom)
                 }
             }
             placed.groupBy { it.row }.forEach { (row, values) ->
                 rawGrid[row][column.index].addAll(values)
             }
         }
-        return rawGrid
+        return PopulatedGrid(rawGrid, trajectory, tracks)
     }
 
     /**

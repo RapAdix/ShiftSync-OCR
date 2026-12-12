@@ -100,6 +100,7 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -115,7 +116,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.example.workflowocr.ui.theme.SoftEmeraldGreen
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -332,6 +337,7 @@ class VlhWorkflowCoordinator(
             val updatedTable = currentTable.copy(columns = updatedColumns)
 
             viewModel.storageManager.saveVlhTable(updatedTable)
+            viewModel.storageManager.clearVlhColumnSnippets(day, colId)
 
             // Reset tracking context safely on the main thread after processing yields results
             withContext(Dispatchers.Main) {
@@ -358,10 +364,22 @@ class VlhWorkflowCoordinator(
     }
 
     /**
+     * Returns ephemeral snippet file paths aligned to the active editing column's rows.
+     */
+    fun getActiveEditingSnippetPaths(rowCount: Int): List<String?> {
+        val day = editingDayType ?: return List(rowCount) { null }
+        val colId = editingColumnId ?: return List(rowCount) { null }
+        return viewModel.storageManager.getVlhColumnSnippetPaths(day, colId, rowCount)
+    }
+
+    /**
      * Overwrites the target column data structure entirely with a locally modified list,
      * flushing the elements out onto disk storage synchronously.
      */
-    fun updateFullColumnData(updatedList: List<Int>) {
+    fun updateFullColumnData(
+        updatedList: List<Int>,
+        survivingSnippetPaths: List<String?>? = null
+    ) {
         val day = editingDayType ?: return
         val colId = editingColumnId ?: return
         val currentTable = if (day == DayType.WEEKDAY) weekdayTable else weekendTable
@@ -374,6 +392,9 @@ class VlhWorkflowCoordinator(
 
         backgroundScope.launch {
             viewModel.storageManager.saveVlhTable(currentTable.copy(columns = updatedColumns))
+            if (survivingSnippetPaths != null) {
+                viewModel.storageManager.syncVlhColumnSnippets(day, colId, survivingSnippetPaths)
+            }
         }
     }
 
@@ -461,6 +482,14 @@ class VlhWorkflowCoordinator(
 
                 val updatedTable = VlhTableState(type = dayType, columns = newColumns)
                 viewModel.storageManager.saveVlhTable(updatedTable)
+                withContext(Dispatchers.Default) {
+                    viewModel.storageManager.saveVlhTableSnippets(
+                        dayType = dayType,
+                        sourceBitmap = bitmap,
+                        extraction = extraction,
+                        targetColumnCount = VlhTableState.TOTAL_COLUMNS
+                    )
+                }
 
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
@@ -1618,6 +1647,33 @@ fun OperationalScanResultsView(
     }
 }
 
+internal data class EditableVlhRow(
+    val value: Int,
+    val snippetPath: String? = null
+)
+
+@Composable
+private fun VlhCellSnippetImage(
+    path: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val request = remember(path) {
+        val file = File(path)
+        ImageRequest.Builder(context)
+            .data(file)
+            .memoryCacheKey("${file.absolutePath}:${file.lastModified()}")
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = stringResource(R.string.results_handwritten_snippet_description),
+        contentScale = ContentScale.Fit,
+        modifier = modifier
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VlhColumnEditorScreen(
@@ -1627,267 +1683,51 @@ fun VlhColumnEditorScreen(
 ) {
     val column = coordinator.getActiveEditingColumn() ?: return
 
-    val localRowsList = remember<SnapshotStateList<Int>>(column.scannedRows) {
-        mutableStateListOf<Int>().apply { addAll(column.scannedRows) }
+    val localRowsList = remember<SnapshotStateList<EditableVlhRow>>(
+        coordinator.editingDayType,
+        column.id,
+        column.scannedRows
+    ) {
+        val snippetPaths = coordinator.getActiveEditingSnippetPaths(column.scannedRows.size)
+        mutableStateListOf<EditableVlhRow>().apply {
+            column.scannedRows.forEachIndexed { index, value ->
+                add(EditableVlhRow(value = value, snippetPath = snippetPaths.getOrNull(index)))
+            }
+        }
     }
 
     var showTimePickerDialog by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clickable { showTimePickerDialog = true }
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.vlh_edit_column_title, column.id + 1, column.name),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = stringResource(R.string.vlh_adjust_time_bounds),
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.vlh_discard_changes))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    VlhColumnEditorContent(
+        columnId = column.id,
+        columnName = column.name,
+        rows = localRowsList,
+        onInsertFirstRow = { localRowsList.add(0, EditableVlhRow(0, null)) },
+        onValueChange = { index, newValue ->
+            localRowsList[index] = localRowsList[index].copy(value = newValue)
+        },
+        onInsertRowBelow = { index -> localRowsList.add(index + 1, EditableVlhRow(0, null)) },
+        onDeleteRow = { index -> localRowsList.removeAt(index) },
+        onTitleClick = { showTimePickerDialog = true },
+        onDismiss = onDismiss,
+        onConfirmAndSave = {
+            coordinator.updateFullColumnData(
+                updatedList = localRowsList.map { it.value },
+                survivingSnippetPaths = localRowsList.map { it.snippetPath }
             )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally // Keep the overall page structure centered
-        ) {
-
-            // Group the content in a container limited to 60% width
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.6f)
-                    .weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-
-                OutlinedButton(
-                    onClick = { localRowsList.add(0, 0) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.vlh_insert_first_row), fontSize = 13.sp)
-                }
-
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    itemsIndexed(localRowsList) { index, value ->
-                        // Check if previous row has a bigger value than the current row
-                        val isValueDropping = index > 0 && localRowsList[index - 1] > value
-
-                        val boxBackgroundColor = if (isValueDropping) {
-                            Color(0xFFFFF9C4) // Soft Pastel Yellow (Material Yellow 100)
-                        } else {
-                            Color.Transparent
-                        }
-
-                        val boxBorderColor = if (isValueDropping) {
-                            Color(0xFFFBC02D).copy(alpha = 0.6f) // Darker Amber border accent
-                        } else {
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(38.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Left index tracking number label
-                            Text(
-                                text = "${index + 1}.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.Gray,
-                                modifier = Modifier.width(32.dp)
-                            )
-
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .padding(vertical = 2.dp)
-                                    .background(color = boxBackgroundColor, shape = RoundedCornerShape(4.dp))
-                                    .border(
-                                        width = 1.dp,
-                                        color = boxBorderColor,
-                                        shape = RoundedCornerShape(4.dp)
-                                    ),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                BasicTextField(
-                                    value = if (value == 0) "" else value.toString(),
-                                    onValueChange = { inputString ->
-                                        val cleanedNumber = inputString.filter { it.isDigit() }.toIntOrNull() ?: 0
-                                        localRowsList[index] = cleanedNumber
-                                    },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    textStyle = TextStyle(
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    singleLine = true,
-                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    decorationBox = { innerTextField ->
-                                        if (value == 0) {
-                                            Text(
-                                                text = "0",
-                                                style = TextStyle(
-                                                    fontSize = 16.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    textAlign = TextAlign.Center,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-                                                ),
-                                                modifier = Modifier.fillMaxWidth()
-                                            )
-                                        }
-                                        innerTextField()
-                                    }
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            // Action Elements Matrix
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp) // Slightly wider box container to prevent clipping during offsets
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null
-                                        ) { localRowsList.add(index + 1, 0) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Box(
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        // The Curved Arrow (Placed first so it can sit slightly under/behind the plus if overlapping)
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.Reply,
-                                            contentDescription = null,
-                                            tint = Color(0xFF2E7D32),
-                                            modifier = Modifier
-                                                .size(14.dp)
-                                                .rotate(270f) // Points downward
-                                                .offset(
-                                                    x = (-6).dp,  // Pulls the arrow downward so its beginning sits near the plus's vertical midpoint
-                                                    y = (-1).dp   // Pushes the arrow horizontally farther left from the plus sign
-                                                )
-                                        )
-                                        // The plus icon
-                                        Icon(
-                                            imageVector = Icons.Default.Add,
-                                            contentDescription = stringResource(R.string.vlh_insert_row_below),
-                                            tint = Color(0xFF2E7D32),
-                                            modifier = Modifier
-                                                .size(26.dp) // Large prominent touch target
-                                                .offset(x = 4.dp) // Balances out the layout within the parent 40.dp container
-                                        )
-                                    }
-                                }
-
-                                // Delete Trash Row Button
-                                IconButton(
-                                    onClick = { localRowsList.removeAt(index) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = stringResource(R.string.vlh_delete_row),
-                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Save confirmation panel centered at 60% width, with camera scan button right-aligned with a visible gap
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        coordinator.updateFullColumnData(localRowsList.toList())
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth(0.6f)
-                        .height(48.dp)
-                        .align(Alignment.Center)
-                ) {
-                    Text(
-                        stringResource(R.string.vlh_confirm_and_save),
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.labelLarge
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        val day = coordinator.editingDayType
-                        val colId = coordinator.editingColumnId
-                        if (day != null && colId != null) {
-                            coordinator.initiateColumnUpdate(day, colId, onLaunchCamera)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 0.dp)
-                        .height(48.dp)
-                        .width(48.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(0.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CameraAlt,
-                        contentDescription = stringResource(R.string.vlh_launch_scanner),
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
+            onDismiss()
+        },
+        onLaunchCameraClick = {
+            val day = coordinator.editingDayType
+            val colId = coordinator.editingColumnId
+            if (day != null && colId != null) {
+                coordinator.initiateColumnUpdate(day, colId, onLaunchCamera)
             }
         }
+    )
 
-        if (showTimePickerDialog) {
-            val timeOptions = remember {
+    if (showTimePickerDialog) {
+        val timeOptions = remember {
                 List(49) { index ->
                     val hour = index / 2
                     val minute = if (index % 2 == 0) "00" else "30"
@@ -1970,6 +1810,302 @@ fun VlhColumnEditorScreen(
                     }
                 }
             )
+        }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun VlhColumnEditorContent(
+    columnId: Int,
+    columnName: String,
+    rows: List<EditableVlhRow>,
+    onInsertFirstRow: () -> Unit,
+    onValueChange: (index: Int, newValue: Int) -> Unit,
+    onInsertRowBelow: (index: Int) -> Unit,
+    onDeleteRow: (index: Int) -> Unit,
+    onTitleClick: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirmAndSave: () -> Unit,
+    onLaunchCameraClick: () -> Unit,
+    snippetRenderer: @Composable (path: String, modifier: Modifier) -> Unit = { path, modifier ->
+        VlhCellSnippetImage(path = path, modifier = modifier)
+    }
+) {
+    val hasAnySnippets = rows.any { it.snippetPath != null }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clickable { onTitleClick() }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.vlh_edit_column_title, columnId + 1, columnName),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = stringResource(R.string.vlh_adjust_time_bounds),
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.vlh_discard_changes))
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(if (hasAnySnippets) 1f else 0.6f)
+                    .weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                OutlinedButton(
+                    onClick = onInsertFirstRow,
+                    modifier = Modifier
+                        .fillMaxWidth(if (hasAnySnippets) 0.65f else 1f)
+                        .padding(vertical = 8.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.vlh_insert_first_row), fontSize = 13.sp)
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    itemsIndexed(rows) { index, row ->
+                        val value = row.value
+                        val isValueDropping = index > 0 && rows[index - 1].value > value
+                        val showSnippet = (isValueDropping || value == 0) && row.snippetPath != null
+
+                        val boxBackgroundColor = if (isValueDropping) {
+                            Color(0xFFFFF9C4) // Soft Pastel Yellow (Material Yellow 100)
+                        } else {
+                            Color.Transparent
+                        }
+
+                        val boxBorderColor = if (isValueDropping) {
+                            Color(0xFFFBC02D).copy(alpha = 0.6f) // Darker Amber border accent
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (hasAnySnippets) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .fillMaxHeight()
+                                        .padding(vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (showSnippet) {
+                                        val snippetBorderColor = if (isValueDropping) {
+                                            Color(0xFFFBC02D).copy(alpha = 0.85f)
+                                        } else {
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(Color.White)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = snippetBorderColor,
+                                                    shape = RoundedCornerShape(4.dp)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            snippetRenderer(row.snippetPath!!, Modifier.fillMaxSize())
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+
+                            // Left index tracking number label
+                            Text(
+                                text = "${index + 1}.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.Gray,
+                                modifier = Modifier.width(32.dp)
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 2.dp)
+                                    .background(color = boxBackgroundColor, shape = RoundedCornerShape(4.dp))
+                                    .border(
+                                        width = 1.dp,
+                                        color = boxBorderColor,
+                                        shape = RoundedCornerShape(4.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicTextField(
+                                    value = if (value == 0) "" else value.toString(),
+                                    onValueChange = { inputString ->
+                                        val cleanedNumber = inputString.filter { it.isDigit() }.toIntOrNull() ?: 0
+                                        onValueChange(index, cleanedNumber)
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    textStyle = TextStyle(
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    decorationBox = { innerTextField ->
+                                        if (value == 0) {
+                                            Text(
+                                                text = "0",
+                                                style = TextStyle(
+                                                    fontSize = 16.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    textAlign = TextAlign.Center,
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                                ),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            // Action Elements Matrix
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) { onInsertRowBelow(index) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        // The Curved Arrow (Placed first so it can sit slightly under/behind the plus if overlapping)
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Reply,
+                                            contentDescription = null,
+                                            tint = Color(0xFF2E7D32),
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .rotate(270f) // Points downward
+                                                .offset(
+                                                    x = (-6).dp,  // Pulls the arrow downward so its beginning sits near the plus's vertical midpoint
+                                                    y = (-1).dp   // Pushes the arrow horizontally farther left from the plus sign
+                                                )
+                                        )
+                                        // The plus icon
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = stringResource(R.string.vlh_insert_row_below),
+                                            tint = Color(0xFF2E7D32),
+                                            modifier = Modifier
+                                                .size(26.dp) // Large prominent touch target
+                                                .offset(x = 4.dp) // Balances out the layout within the parent 40.dp container
+                                        )
+                                    }
+                                }
+
+                                // Delete Trash Row Button
+                                IconButton(
+                                    onClick = { onDeleteRow(index) },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = stringResource(R.string.vlh_delete_row),
+                                        tint = MaterialTheme.colorScheme.error.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Save confirmation panel centered at 60% width, with camera scan button right-aligned
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            ) {
+                Button(
+                    onClick = onConfirmAndSave,
+                    modifier = Modifier
+                        .fillMaxWidth(0.6f)
+                        .height(48.dp)
+                        .align(Alignment.Center)
+                ) {
+                    Text(
+                        stringResource(R.string.vlh_confirm_and_save),
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                Button(
+                    onClick = onLaunchCameraClick,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 0.dp)
+                        .height(48.dp)
+                        .width(48.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = stringResource(R.string.vlh_launch_scanner),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
         }
     }
 }
