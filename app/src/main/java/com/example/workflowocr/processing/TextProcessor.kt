@@ -14,11 +14,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import org.opencv.core.Rect
-import java.time.LocalDate
-import java.time.temporal.ChronoUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object TextProcessor {
@@ -291,132 +288,6 @@ object TextProcessor {
         return !(hasPositive && hasNegative)
     }
 
-    // A lightweight helper class to pair data with physical image coordinates
-    private data class SpatialDetection(
-        val value: Int,
-        val centerY: Float,
-        val boxHeight: Int
-    )
-
-    /**
-     * Extracts text from a cropped bitmap column using ML Kit, calculates the true
-     * structural row spacing using median distance analysis, fills missing intermediate
-     * rows with 0s, and pads empty space at the top of the image with leading zeros.
-     */
-    suspend fun extractAndExtrapolateIntRows(
-        bitmap: Bitmap,
-        x: Int, y: Int, w: Int, h: Int,
-        totalConfiguredMaxRows: Int = 100 // Safeguard limit to avoid over-allocating lines
-    ): List<Int> = withContext(Dispatchers.IO) {
-
-        val targetX = x.coerceIn(0, bitmap.width - 1)
-        val targetY = y.coerceIn(0, bitmap.height - 1)
-        val targetW = w.coerceIn(1, bitmap.width - targetX)
-        val targetH = h.coerceIn(1, bitmap.height - targetY)
-
-        val croppedColumn = Bitmap.createBitmap(bitmap, targetX, targetY, targetW, targetH)
-        val inputImage = InputImage.fromBitmap(croppedColumn, 0)
-
-        val visionText = suspendCancellableCoroutine<Text?> { cont ->
-            recognizer.process(inputImage)
-                .addOnSuccessListener { textStructure -> cont.resume(textStructure) { } }
-                .addOnFailureListener { e ->
-                    AppLog.eSafe("TextProcessor", "OCR Processing crashed", e)
-                    cont.resume(null) { }
-                }
-        }
-
-        if (croppedColumn != bitmap) {
-            croppedColumn.recycle()
-        }
-        if (visionText == null || visionText.textBlocks.isEmpty()) {
-            AppLog.wSafe("TextProcessor", "extractAndExtrapolateIntRows: visionText is empty, exiting early")
-            return@withContext emptyList()
-        }
-
-        // Collect digits and harvest their absolute central Y pixel coordinates
-        val rawDetections = mutableListOf<SpatialDetection>()
-
-        visionText.textBlocks.flatMap { it.lines }.forEach { visionLine ->
-            val rawLineText = visionLine.text.trim()
-            val neutralizedText = rawLineText.coerceDigits()
-                .filter { it.isDigit() }
-
-            val parsedInt = neutralizedText.toIntOrNull()
-            val boundingBox = visionLine.boundingBox
-
-            if (parsedInt != null && boundingBox != null) {
-                val centerY = boundingBox.top + (boundingBox.height() / 2f)
-                rawDetections.add(SpatialDetection(parsedInt, centerY, boundingBox.height()))
-            }
-        }
-
-        // Sort rows strictly from the top of the image to the bottom
-        val sortedDetections = rawDetections.sortedBy { it.centerY }
-        if (sortedDetections.isEmpty()) return@withContext emptyList()
-
-        // Calculate the MEDIAN distance between sequential rows
-        val distances = mutableListOf<Float>()
-        for (i in 0 until sortedDetections.size - 1) {
-            val deltaY = sortedDetections[i + 1].centerY - sortedDetections[i].centerY
-            if (deltaY > 5f) { // Ignore overlapping detections of the same line text bubble
-                distances.add(deltaY)
-            }
-        }
-
-        // Establish the calculated baseline stride height of a single cell grid row
-        val medianRowStrideHeight = if (distances.isNotEmpty()) {
-            distances.sorted()[distances.size / 2]
-        } else {
-            AppLog.wSafe("TextProcessor", "Cannot extrapolate IntRows because there is only one number in the whole column")
-            return@withContext List(1) {sortedDetections[0].value}
-        }
-
-        AppLog.iSafe("TextProcessor", "Calculated Median Row Stride Height: $medianRowStrideHeight px")
-
-        // Filling Part One: Calculate how many missing 0s fit between top of image (Y=0) and first detected item
-        val firstDetection = sortedDetections.first()
-
-        // Image should be cropped tightly, dividing the space by the row stride reveals skipped leading lines
-        val leadingZerosCount = (firstDetection.centerY / medianRowStrideHeight).toInt()
-
-        val finalExtrapolatedRows = mutableListOf<Int>()
-        repeat(leadingZerosCount) {
-            finalExtrapolatedRows.add(0)
-        }
-
-        // Filling Part Two: Reconstruct intermediate gaps down the column chain sequentially
-        var expectedVirtualY = firstDetection.centerY
-
-        for (i in sortedDetections.indices) {
-            val currentDetection = sortedDetections[i]
-
-            // Calculate if a gap exists between our rolling virtual position tracker and the current detection
-            val pixelGap = currentDetection.centerY - expectedVirtualY
-
-            if (pixelGap >= (medianRowStrideHeight * 1.5f)) {
-                // Determine exactly how many zero slots were skipped over
-                val missingRowsCount = (pixelGap / medianRowStrideHeight).roundToInt()
-                repeat(missingRowsCount) {
-                    if (finalExtrapolatedRows.size < totalConfiguredMaxRows) {
-                        finalExtrapolatedRows.add(0)
-                    }
-                }
-            }
-
-            // Append the actual number ML Kit read successfully
-            if (finalExtrapolatedRows.size < totalConfiguredMaxRows) {
-                finalExtrapolatedRows.add(currentDetection.value)
-            }
-
-            // Lock tracking center directly onto the item we just processed
-            expectedVirtualY = currentDetection.centerY + medianRowStrideHeight
-        }
-
-        AppLog.d("DEBUG") { "Final Processed Column List: $finalExtrapolatedRows" }
-        return@withContext finalExtrapolatedRows
-    }
-
     private fun getRectForCell(cell: TableDetector.TableCell) : Rect {
         val cellW = (Math.abs(cell.topRight.x - cell.topLeft.x) +
                 Math.abs(cell.bottomRight.x - cell.bottomLeft.x)) / 2.0
@@ -551,58 +422,10 @@ object TextProcessor {
                     throw CouldNotDetermineDateException("Invalid calendar date from winner $winner")
                 }
             }
-            3 -> resolveThreeDigitDate(winner)
+            3 -> TimeUtils.resolveThreeDigitDate(winner)
+                ?: throw CouldNotDetermineDateException("Could not resolve 3-digit date: $winner")
             else -> throw CouldNotDetermineDateException("Date voting malfunction. The winner was $winner")
         }
         return@withContext date
-    }
-
-    /**
-     * Solves the "ABC" ambiguity: Is it AB-C or A-BC?
-     */
-    private fun resolveThreeDigitDate(winner: String): String {
-        val now = LocalDate.now()
-        val currentYear = now.year
-
-        // Option A: Split 2-1 (Day AB, Month C)
-        val dayA = winner.substring(0, 2).toInt()
-        val monthA = winner.substring(2, 3).toInt()
-
-        // Option B: Split 1-2 (Day A, Month BC)
-        val dayB = winner.substring(0, 1).toInt()
-        val monthB = winner.substring(1, 3).toInt()
-
-        /** Helper to check if a (day, month) combo is a real calendar date */
-        fun tryParse(d: Int, m: Int): LocalDate? {
-            return try {
-                if (m !in 1..12) return null
-                LocalDate.of(currentYear, m, d)
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        val dateA = tryParse(dayA, monthA)
-        val dateB = tryParse(dayB, monthB)
-
-        val formatter = StorageManager.storageDateFormatter()
-        return when {
-            // Only one is a valid calendar date
-            dateA != null && dateB == null -> dateA.format(formatter)
-            dateA == null && dateB != null -> dateB.format(formatter)
-
-            // Both are valid (e.g. "112" -> 11-Feb or 1-Dec). Pick the one closer to today.
-            dateA != null && dateB != null -> {
-                val diffA = abs(ChronoUnit.DAYS.between(now, dateA))
-                val diffB = abs(ChronoUnit.DAYS.between(now, dateB))
-
-                if (diffA <= diffB) dateA.format(formatter) else dateB.format(formatter)
-            }
-
-            // Neither is a valid date (e.g. "329" -> 32-9 is impossible, 3-29 is impossible)
-            else -> throw CouldNotDetermineDateException(
-                "Ambiguous 3-digit date $winner is invalid as both DD-M and D-MM scenarios."
-            )
-        }
     }
 }

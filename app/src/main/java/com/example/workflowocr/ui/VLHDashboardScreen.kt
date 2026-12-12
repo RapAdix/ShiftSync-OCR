@@ -119,6 +119,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import com.example.workflowocr.processing.VlhColumnProcessor
 import com.example.workflowocr.ui.theme.SoftEmeraldGreen
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -317,7 +318,7 @@ class VlhWorkflowCoordinator(
         // Use the long-lived background scope so this block survives screen swaps safely
         backgroundScope.launch {
             val integerRowsList = withContext(Dispatchers.IO) {
-                TextProcessor.extractAndExtrapolateIntRows(bitmap, x, y, w, h)
+                VlhColumnProcessor.extractAndExtrapolateIntRows(bitmap, x, y, w, h)
             }
 
             val currentTable = if (day == DayType.WEEKDAY) weekdayTable else weekendTable
@@ -481,7 +482,7 @@ class VlhWorkflowCoordinator(
                 val snippetPathsByColumn = newColumns.map { col ->
                     viewModel.storageManager.getVlhColumnSnippetPaths(dayType, col.id, col.scannedRows.size)
                 }
-                val reOcrResult = com.example.workflowocr.processing.VlhCellReOcr.refineColumns(
+                val reOcrResult = VlhColumnProcessor.refineColumns(
                     columns = newColumns,
                     snippetPathsByColumn = snippetPathsByColumn
                 )
@@ -873,7 +874,7 @@ fun VlhDashboardScreen(
                             ) {
                                 column.scannedRows.forEachIndexed { rowIndex, dataValue ->
                                     // Check if the previous item in this column is larger
-                                    val isValueDropping = rowIndex > 0 && column.scannedRows[rowIndex - 1] > dataValue
+                                    val isValueDropping = VlhColumnProcessor.isRowDropping(column.scannedRows, rowIndex)
 
                                     val cellBackgroundColor = if (isValueDropping) {
                                         Color(0xFFFFF3E0) // Richer, warm pastel orange (Material Orange 50)
@@ -1898,7 +1899,7 @@ internal fun VlhColumnEditorContent(
                 ) {
                     itemsIndexed(rows) { index, row ->
                         val value = row.value
-                        val isValueDropping = index > 0 && rows[index - 1].value > value
+                        val isValueDropping = VlhColumnProcessor.isValueDropping(rows.getOrNull(index - 1)?.value, value)
                         val showSnippet = (isValueDropping || value == 0) && row.snippetPath != null
 
                         val boxBackgroundColor = if (isValueDropping) {
@@ -2131,8 +2132,10 @@ fun VlhImageInspectionScreen(
         if (bitmap != null) {
             val integerRowsListPairs = withContext(Dispatchers.IO) {
                 val optimizedBitmap = ImageProcessor.reduceMoireNoise(bitmap, true)
-                Pair (TextProcessor.extractAndExtrapolateIntRows(optimizedBitmap, 0, 0, optimizedBitmap.width, optimizedBitmap.height),
-                TextProcessor.extractAndExtrapolateIntRows(bitmap, 0, 0, bitmap.width, bitmap.height))
+                Pair(
+                    VlhColumnProcessor.extractAndExtrapolateIntRows(optimizedBitmap, 0, 0, optimizedBitmap.width, optimizedBitmap.height),
+                    VlhColumnProcessor.extractAndExtrapolateIntRows(bitmap, 0, 0, bitmap.width, bitmap.height)
+                )
             }
             debugExtractedResults = integerRowsListPairs
         }

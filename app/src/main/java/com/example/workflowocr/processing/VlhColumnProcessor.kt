@@ -10,20 +10,23 @@ import com.example.workflowocr.TextProcessor
 import com.example.workflowocr.VlhColumnConfig
 import com.example.workflowocr.util.AppLog
 import com.google.mlkit.vision.text.Text
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Second-pass ML Kit OCR over cropped ephemeral VLH GC-cell snippets.
+ * VLH column-level OCR extraction, monotonic validation helpers, and second-pass ML Kit
+ * re-OCR over cropped ephemeral VLH GC-cell snippets.
  *
- * Targets missed (`0`) cells and both sides of any non-monotonic drop (catching both
- * dropped cells and misread spikes above a drop). Valid positive integer reads are
- * accepted unconditionally without rejecting against neighbors, since a neighbor row
- * may itself have been misread; any remaining discrepancy is still highlighted in the
+ * Second-pass re-OCR targets missed (`0`) cells and both sides of any non-monotonic drop
+ * (catching both dropped cells and misread spikes above a drop). Valid positive integer
+ * reads are accepted unconditionally without rejecting against neighbors, since a neighbor
+ * row may itself have been misread; any remaining discrepancy is still highlighted in the
  * VLH column editor alongside its snippet.
  */
-object VlhCellReOcr {
+object VlhColumnProcessor {
 
     private const val TAG = "VLH_REOCR"
     private const val FALLBACK_SCALE = 2
@@ -36,6 +39,140 @@ object VlhCellReOcr {
         val updatedCells: Int,
         val elapsedMs: Long
     )
+
+    // A lightweight helper class to pair data with physical image coordinates
+    private data class SpatialDetection(
+        val value: Int,
+        val centerY: Float,
+        val boxHeight: Int
+    )
+
+    fun isValueDropping(previousValue: Int?, currentValue: Int): Boolean =
+        previousValue != null && previousValue > currentValue
+
+    fun isRowDropping(rows: List<Int>, index: Int): Boolean =
+        index > 0 && index < rows.size && isValueDropping(rows[index - 1], rows[index])
+
+    /**
+     * Extracts text from a cropped bitmap column using ML Kit, calculates the true
+     * structural row spacing using median distance analysis, fills missing intermediate
+     * rows with 0s, and pads empty space at the top of the image with leading zeros.
+     */
+    suspend fun extractAndExtrapolateIntRows(
+        bitmap: Bitmap,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        totalConfiguredMaxRows: Int = 100 // Safeguard limit to avoid over-allocating lines
+    ): List<Int> = withContext(Dispatchers.IO) {
+
+        val targetX = x.coerceIn(0, bitmap.width - 1)
+        val targetY = y.coerceIn(0, bitmap.height - 1)
+        val targetW = w.coerceIn(1, bitmap.width - targetX)
+        val targetH = h.coerceIn(1, bitmap.height - targetY)
+
+        val croppedColumn = Bitmap.createBitmap(bitmap, targetX, targetY, targetW, targetH)
+        val visionText = try {
+            TextProcessor.recognizeBitmap(croppedColumn)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.eSafe("VlhColumnProcessor", "OCR Processing crashed", e)
+            null
+        } finally {
+            if (croppedColumn != bitmap) {
+                croppedColumn.recycle()
+            }
+        }
+
+        if (visionText == null || visionText.textBlocks.isEmpty()) {
+            AppLog.wSafe("VlhColumnProcessor", "extractAndExtrapolateIntRows: visionText is empty, exiting early")
+            return@withContext emptyList()
+        }
+
+        // Collect digits and harvest their absolute central Y pixel coordinates
+        val rawDetections = mutableListOf<SpatialDetection>()
+
+        visionText.textBlocks.flatMap { it.lines }.forEach { visionLine ->
+            val rawLineText = visionLine.text.trim()
+            val neutralizedText = TextProcessor.coerceDigits(rawLineText)
+                .filter { it.isDigit() }
+
+            val parsedInt = neutralizedText.toIntOrNull()
+            val boundingBox = visionLine.boundingBox
+
+            if (parsedInt != null && boundingBox != null) {
+                val centerY = boundingBox.top + (boundingBox.height() / 2f)
+                rawDetections.add(SpatialDetection(parsedInt, centerY, boundingBox.height()))
+            }
+        }
+
+        // Sort rows strictly from the top of the image to the bottom
+        val sortedDetections = rawDetections.sortedBy { it.centerY }
+        if (sortedDetections.isEmpty()) return@withContext emptyList()
+
+        // Calculate the MEDIAN distance between sequential rows
+        val distances = mutableListOf<Float>()
+        for (i in 0 until sortedDetections.size - 1) {
+            val deltaY = sortedDetections[i + 1].centerY - sortedDetections[i].centerY
+            if (deltaY > 5f) { // Ignore overlapping detections of the same line text bubble
+                distances.add(deltaY)
+            }
+        }
+
+        // Establish the calculated baseline stride height of a single cell grid row
+        val medianRowStrideHeight = if (distances.isNotEmpty()) {
+            distances.sorted()[distances.size / 2]
+        } else {
+            AppLog.wSafe("VlhColumnProcessor", "Cannot extrapolate IntRows because there is only one number in the whole column")
+            return@withContext List(1) { sortedDetections[0].value }
+        }
+
+        AppLog.iSafe("VlhColumnProcessor", "Calculated Median Row Stride Height: $medianRowStrideHeight px")
+
+        // Filling Part One: Calculate how many missing 0s fit between top of image (Y=0) and first detected item
+        val firstDetection = sortedDetections.first()
+
+        // Image should be cropped tightly, dividing the space by the row stride reveals skipped leading lines
+        val leadingZerosCount = (firstDetection.centerY / medianRowStrideHeight).toInt()
+
+        val finalExtrapolatedRows = mutableListOf<Int>()
+        repeat(leadingZerosCount) {
+            finalExtrapolatedRows.add(0)
+        }
+
+        // Filling Part Two: Reconstruct intermediate gaps down the column chain sequentially
+        var expectedVirtualY = firstDetection.centerY
+
+        for (i in sortedDetections.indices) {
+            val currentDetection = sortedDetections[i]
+
+            // Calculate if a gap exists between our rolling virtual position tracker and the current detection
+            val pixelGap = currentDetection.centerY - expectedVirtualY
+
+            if (pixelGap >= (medianRowStrideHeight * 1.5f)) {
+                // Determine exactly how many zero slots were skipped over
+                val missingRowsCount = (pixelGap / medianRowStrideHeight).roundToInt()
+                repeat(missingRowsCount) {
+                    if (finalExtrapolatedRows.size < totalConfiguredMaxRows) {
+                        finalExtrapolatedRows.add(0)
+                    }
+                }
+            }
+
+            // Append the actual number ML Kit read successfully
+            if (finalExtrapolatedRows.size < totalConfiguredMaxRows) {
+                finalExtrapolatedRows.add(currentDetection.value)
+            }
+
+            // Lock tracking center directly onto the item we just processed
+            expectedVirtualY = currentDetection.centerY + medianRowStrideHeight
+        }
+
+        AppLog.d("DEBUG") { "Final Processed Column List: $finalExtrapolatedRows" }
+        return@withContext finalExtrapolatedRows
+    }
 
     /**
      * Identifies row indices in a VLH GC column that warrant a 2nd-pass OCR check:
@@ -165,6 +302,8 @@ object VlhCellReOcr {
         return try {
             val visionText = TextProcessor.recognizeBitmap(bitmap)
             extractBestInt(visionText, bitmap.height / 2f)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLog.wSafe(TAG, "Second-pass ML Kit call failed for snippet", e)
             null

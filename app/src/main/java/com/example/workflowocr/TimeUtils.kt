@@ -76,4 +76,52 @@ object TimeUtils {
             parsedDateInCurrentYear
         }
     }
+
+    /**
+     * Solves the "ABC" ambiguity: Is it AB-C or A-BC?
+     * Returns `null` if neither split yields a valid calendar date.
+     */
+    fun resolveThreeDigitDate(winner: String, now: LocalDate = LocalDate.now()): String? {
+        if (winner.length != 3) return null
+        val currentYear = now.year
+
+        // Option A: Split 2-1 (Day AB, Month C)
+        val dayA = winner.substring(0, 2).toIntOrNull() ?: return null
+        val monthA = winner.substring(2, 3).toIntOrNull() ?: return null
+
+        // Option B: Split 1-2 (Day A, Month BC)
+        val dayB = winner.substring(0, 1).toIntOrNull() ?: return null
+        val monthB = winner.substring(1, 3).toIntOrNull() ?: return null
+
+        /** Helper to check if a (day, month) combo is a real calendar date */
+        fun tryParse(d: Int, m: Int): LocalDate? {
+            return try {
+                if (m !in 1..12) return null
+                LocalDate.of(currentYear, m, d)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+        val dateA = tryParse(dayA, monthA)
+        val dateB = tryParse(dayB, monthB)
+
+        val formatter = StorageManager.storageDateFormatter()
+        return when {
+            // Only one is a valid calendar date
+            dateA != null && dateB == null -> dateA.format(formatter)
+            dateA == null && dateB != null -> dateB.format(formatter)
+
+            // Both are valid (e.g. "112" -> 11-Feb or 1-Dec). Pick the one closer to today.
+            dateA != null && dateB != null -> {
+                val diffA = abs(ChronoUnit.DAYS.between(now, dateA))
+                val diffB = abs(ChronoUnit.DAYS.between(now, dateB))
+
+                if (diffA <= diffB) dateA.format(formatter) else dateB.format(formatter)
+            }
+
+            // Neither is a valid date (e.g. "329" -> 32-9 is impossible, 3-29 is impossible)
+            else -> null
+        }
+    }
 }
