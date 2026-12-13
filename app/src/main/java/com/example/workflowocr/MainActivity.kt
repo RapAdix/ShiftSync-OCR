@@ -143,7 +143,7 @@ class MainActivity : AppCompatActivity() {
             AppLog.eSafe("OpenCV", "Failed to load OpenCV")
         }
 
-        val originalBitmap = BitmapFactory.decodeResource(resources, R.drawable.sample)
+        val originalBitmap = BitmapFactory.decodeResource(resources, R.drawable.sample_no_date)
 
         setContent {
             CompositionLocalProvider(
@@ -366,6 +366,7 @@ private fun AppNavigationDrawer(
     }
     ModalNavigationDrawer(
         drawerState = drawerState,
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             ModalDrawerSheet(
                 modifier = Modifier.verticalScroll(rememberScrollState())

@@ -46,6 +46,7 @@ class StorageManager(private val context: Context) {
     private val WEEKEND_TABLE_KEY = stringPreferencesKey("vlh_weekend_table")
     private val PROCESSOR_ROW_FILE_NAME = "rows.json"
     private val PROJECTION_FILE_NAME = "projection.json"
+    private val BREAKS_FILE_NAME = "current_breaks.json"
 
     // Configured to ignore unknown keys - in case fields are added to ProcessorRow later
     private val json = Json { ignoreUnknownKeys = true }
@@ -205,6 +206,46 @@ class StorageManager(private val context: Context) {
         deleteDirectoryRecursively(getDataDir(), date)
     }
 
+    private fun getBreaksFile(): File = File(context.filesDir, BREAKS_FILE_NAME)
+
+    fun loadBreakState(expectedBusinessDate: String): DailyBreakState {
+        val file = getBreaksFile()
+        if (!file.exists()) return DailyBreakState(expectedBusinessDate)
+
+        return try {
+            val decoded = json.decodeFromString<DailyBreakState>(file.readText())
+            if (decoded.businessDate != expectedBusinessDate) {
+                file.delete()
+                DailyBreakState(expectedBusinessDate)
+            } else {
+                decoded
+            }
+        } catch (e: Exception) {
+            AppLog.wSafe("Storage", "Failed to load break state; resetting file", e)
+            if (file.exists()) file.delete()
+            DailyBreakState(expectedBusinessDate)
+        }
+    }
+
+    fun saveBreakState(state: DailyBreakState) {
+        try {
+            val file = getBreaksFile()
+            file.parentFile?.mkdirs()
+            writeTextAtomically(file, json.encodeToString(state))
+        } catch (e: Exception) {
+            AppLog.eSafe("Storage", "Error saving break state", e) {
+                "Error saving break state for ${state.businessDate}"
+            }
+        }
+    }
+
+    fun clearBreakState() {
+        val file = getBreaksFile()
+        if (file.exists()) {
+            file.delete()
+        }
+    }
+
     /**
      * Wipes all user-generated schedules, snippets, projections, and scanned VLH tables when rolling
      * back to Demo Mode, while keeping UniversalSettings, PresetType, and TableLayout intact.
@@ -236,9 +277,10 @@ class StorageManager(private val context: Context) {
             preferences.remove(WEEKEND_TABLE_KEY)
         }
 
-        // 3. Also purge any leftover temporary camera scan files and ephemeral VLH snippets
+        // 3. Also purge any leftover temporary camera scan files, ephemeral VLH snippets, and break state
         purgeTempCameraCache()
         purgeVlhSnippetCache()
+        clearBreakState()
     }
 
     /**

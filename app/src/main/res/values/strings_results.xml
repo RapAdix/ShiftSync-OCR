@@ -30,4 +30,14 @@
     <string name="results_missing_projection">Missing: Synchronized Spreadsheet GC Values Data</string>
     <string name="projection_date_tab_missing">Excel tab \'%1$s\' not found for that date.</string>
     <string name="projection_sync_error">Sync Error: %1$s</string>
+    <string name="results_currently_working">Currently working: %1$d (%2$d)</string>
+    <string name="results_swipe_send_to_break">Send to break</string>
+    <string name="results_swipe_end_break">End break</string>
+    <string name="results_break_section_title">Break</string>
+    <string name="results_break_send_action">Send to break</string>
+    <string name="results_break_end_action">End break</string>
+    <string name="results_break_cancel_action">Cancel break</string>
+    <string name="results_break_completed_label">Completed: %1$d / %2$d</string>
+    <string name="results_break_completed_no_entitlement">Completed: %1$d</string>
+    <string name="results_break_icon_description">Break</string>
 </resources>

@@ -30,4 +30,14 @@
     <string name="results_missing_projection">Brak zsynchronizowanych wartości GC z arkusza</string>
     <string name="projection_date_tab_missing">Nie znaleziono zakładki „%1$s” w pliku Excel dla tej daty.</string>
     <string name="projection_sync_error">Błąd synchronizacji: %1$s</string>
+    <string name="results_currently_working">Obecnie w pracy: %1$d (%2$d)</string>
+    <string name="results_swipe_send_to_break">Wyślij na przerwę</string>
+    <string name="results_swipe_end_break">Zakończ przerwę</string>
+    <string name="results_break_section_title">Przerwa</string>
+    <string name="results_break_send_action">Wyślij na przerwę</string>
+    <string name="results_break_end_action">Zakończ przerwę</string>
+    <string name="results_break_cancel_action">Cofnij przerwę</string>
+    <string name="results_break_completed_label">Wykorzystane: %1$d / %2$d</string>
+    <string name="results_break_completed_no_entitlement">Wykorzystane: %1$d</string>
+    <string name="results_break_icon_description">Przerwa</string>
 </resources>
