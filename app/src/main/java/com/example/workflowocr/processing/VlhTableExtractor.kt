@@ -1,5 +1,7 @@
 package com.example.workflowocr.processing
 
+import com.example.workflowocr.Point2D
+import com.example.workflowocr.TextBox
 import com.example.workflowocr.TextProcessor
 import com.google.mlkit.vision.text.Text
 import java.util.Locale
@@ -46,43 +48,6 @@ object VlhTableExtractor {
     private const val PERSPECTIVE_SLOPE_STEPS = 50 // PERSPECTIVE_MAX_SLOPE / PERSPECTIVE_SLOPE_STEP
     private const val SYNTHETIC_INDEX_BAND_HEADER_HEIGHTS = 8.0
     private const val SYNTHETIC_INDEX_MAX_ROW = 5
-
-    /**
-     * Pure-Kotlin 2D point representing an OCR text quadrilateral corner.
-     */
-    data class Point2D(val x: Float, val y: Float)
-
-    /**
-     * Represents a single OCR text element box with exact quadrilateral corner points.
-     */
-    data class TextBox(val text: String, val corners: Array<Point2D>) {
-        val centerX get() = corners.map { it.x }.average()
-        val centerY get() = corners.map { it.y }.average()
-        val left get() = corners.minOf { it.x }.toDouble()
-        val right get() = corners.maxOf { it.x }.toDouble()
-        val top get() = corners.minOf { it.y }.toDouble()
-        val bottom get() = corners.maxOf { it.y }.toDouble()
-
-        /**
-         * Cleaned alphanumeric tokens for robust header matching (e.g. "POSITIONS", "GC", "START").
-         */
-        val tokens get() = text.uppercase(Locale.ROOT).split(Regex("[^A-Z0-9]+")).filter(String::isNotBlank)
-
-        override fun equals(other: Any?): Boolean {
-            if (this === other) return true
-            if (javaClass != other?.javaClass) return false
-            other as TextBox
-            if (text != other.text) return false
-            if (!corners.contentEquals(other.corners)) return false
-            return true
-        }
-
-        override fun hashCode(): Int {
-            var result = text.hashCode()
-            result = (31 * result) + corners.contentHashCode()
-            return result
-        }
-    }
 
     private data class GcHeader(
         val left: Double,

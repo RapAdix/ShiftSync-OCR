@@ -73,7 +73,7 @@ class CellAnalyzerDeskewPipelineInstrumentedTest {
             }
 
             val fileThresh = ImageProcessor.createCrossingThresh(fileGray)
-            val detection = TableDetector.detectTableCellsByLines(deskewed, layout)
+            val detection = TableDetector.detectTableCellsByLines(deskewed, layout, TextProcessor::detectTextBoxes)
             try {
                 report.appendLine("RAW=${rawGray.size()} DESKEWED=${deskewed.size()} FILE=${fileGray.size()} DETECTION_GRAY=${detection.gray.size()}")
                 report.appendLine("PROD detection=${detection::class.simpleName} rows=${detection.cells.size} cols=${detection.cells.firstOrNull()?.size}")

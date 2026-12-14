@@ -9,6 +9,16 @@ object TableQualityVerifier {
     private const val CROSSED_TIME_DIGITS = 2
     private val fixedTimeMarkers = setOf("U", "W", "N4", "4N", "DW")
 
+    /** Checks whether [text] looks like a valid time entry or shift marker (e.g. "08:00", "UW", "N4"). */
+    fun isValidTimeCellText(text: String, isCrossed: Boolean = false): Boolean {
+        val marker = text.filter(Char::isLetterOrDigit).uppercase()
+        val digits = text.count(Char::isDigit)
+        val isTimeMarker = marker in fixedTimeMarkers ||
+            (marker.length in 2..3 && marker.first() in "UW")
+        return isTimeMarker || digits >= FULL_TIME_DIGITS ||
+            (digits >= CROSSED_TIME_DIGITS && isCrossed)
+    }
+
     /** Returns the retake message resource when time columns look implausible, or null when they pass. */
     @StringRes
     fun verifyTimeColumns(
@@ -28,13 +38,7 @@ object TableQualityVerifier {
             for (col in timeCols) {
                 val text = textGrid[row].getOrNull(col)
                     ?: return R.string.scan_time_columns_missing
-                val marker = text.filter(Char::isLetterOrDigit).uppercase()
-                val digits = text.count(Char::isDigit)
-                val isTimeMarker = marker in fixedTimeMarkers ||
-                    (marker.length in 2..3 && marker.first() in "UW")
-                if (isTimeMarker || digits >= FULL_TIME_DIGITS ||
-                    (digits >= CROSSED_TIME_DIGITS && isCrossed(row, col))
-                ) {
+                if (isValidTimeCellText(text, isCrossed(row, col))) {
                     recognizedCells++
                 }
             }

@@ -44,7 +44,7 @@ class TableCellDetectionFixtureInstrumentedTest {
             val bitmap = assets.open("$directory/${fixture.image}").use(BitmapFactory::decodeStream)
             val gray = ImageProcessor.bitmapToGrayMat(bitmap)
             try {
-                val result = TableDetector.detectTableCellsByLines(gray, layout)
+                val result = TableDetector.detectTableCellsByLines(gray, layout, TextProcessor::detectTextBoxes)
                 if (result is TableDetector.TableDetectionResult.Failure) {
                     structuralFailures++
                     structuralFailureDetails.appendLine(

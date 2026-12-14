@@ -72,7 +72,11 @@ fun TableDetectionDebugScreen(originalBitmap: Bitmap) {
                             // Note: deskewGrayMat should return a NEW Mat if it modifies it
                             deskewMat = TableDetector.deskewGrayMat(grayMat) ?: grayMat
 
-                            val detection = TableDetector.detectTableCellsByLines(deskewMat, settings)
+                            val detection = TableDetector.detectTableCellsByLines(
+                                deskewMat,
+                                settings,
+                                TextProcessor::detectTextBoxes
+                            )
                             AppLog.d("DEBUG") { "detectTableCells exited" }
 
                             // 2. Prepare Bitmaps for UI

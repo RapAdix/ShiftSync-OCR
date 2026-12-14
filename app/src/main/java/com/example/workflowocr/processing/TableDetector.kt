@@ -57,6 +57,9 @@ object TableDetector {
     private const val MIN_VERTICAL_LINE_QUALITY_EARLY_CHECK_COEFF = 0.25 // A usable vertical should cross this fraction of row lines
     private const val MIN_SUPPORTED_VERTICAL_FRACTION = 0.5 // This fraction of expected verticals must pass that check
     private const val MIN_DETECTED_CELL_ROWS = 4
+    private const val NARROW_ROW_HEIGHT_RATIO = 0.75 // Neighbouring row shorter than 75% of median body row height is considered too narrow
+    private const val MAX_SPURIOUS_LINE_WIDTH_RATIO = 0.85 // Candidate spurious line must be shorter than 85% of detected table width
+    private const val SPURIOUS_LINE_OCR_INSET_PX = 3
 
     /**
      * Input: a grayscale Mat
@@ -64,7 +67,11 @@ object TableDetector {
      * - Array of rectangles representing detected cells
      * - grayscale Mat - rotated if incorrect table orientation detected
      */
-    fun detectTableCellsByLines(gray: Mat, settings: TableLayout): TableDetectionResult {
+    fun detectTableCellsByLines(
+        gray: Mat,
+        settings: TableLayout,
+        detectTextBoxes: ((Mat, org.opencv.core.Rect) -> List<TextBox>)? = null
+    ): TableDetectionResult {
         val expectedCols = settings.expectedCols
         val headerRowHeightMultiplier = settings.headerRowHeightMultiplier // ratio of height between header_row / normal_row
         val expectedVerticalLines = expectedCols + 1
@@ -86,7 +93,18 @@ object TableDetector {
 
         return try {
             val (horizontalLines, verticalLines) = LineDetector.extractTableLines(gridMask)
-            findRefinedCorners(gray, thresh, horizontalLines, verticalLines, expectedVerticalLines, headerRowHeightMultiplier, gridMask, physicalJunctions)
+            findRefinedCorners(
+                gray,
+                thresh,
+                horizontalLines,
+                verticalLines,
+                expectedVerticalLines,
+                headerRowHeightMultiplier,
+                gridMask,
+                physicalJunctions,
+                settings,
+                detectTextBoxes
+            )
         } catch (e: TooManyLinesException) {
             // Draw the noisy detected lines onto a preview image for the user
             val noisyLinesMat = gray.clone()
@@ -198,7 +216,9 @@ object TableDetector {
         expectedVerticalLines: Int,
         headerRowHeightMultiplier: Double,
         gridMask: Mat,
-        physicalJunctions: List<Point>
+        physicalJunctions: List<Point>,
+        settings: TableLayout,
+        detectTextBoxes: ((Mat, org.opencv.core.Rect) -> List<TextBox>)?
     ): TableDetectionResult {
         val gray = originalGray.clone()
         var structuralException: Exception? = null
@@ -296,7 +316,19 @@ object TableDetector {
                 )
             }
         }
-        // Build spatial intersection grid directly from polylines
+        // Second pass (before grid propagation): drop spurious horizontal lines
+        // (e.g. pen lines drawn across multiple columns inside a row).
+        if (detectTextBoxes != null && validVertical.size == expectedVerticalLines && validHorizontal.size >= 4) {
+            validHorizontal = dropSpuriousHorizontalLines(
+                gray = gray,
+                sortedHorizontalLines = validHorizontal,
+                sortedVerticalLines = validVertical,
+                settings = settings,
+                detectTextBoxes = detectTextBoxes
+            )
+        }
+
+        // Build spatial intersection grid directly from cleaned polylines
         val propagatedGrid = TablePropagator.propagateRobustPolyLineGrid(validHorizontal, validVertical, rotatedJunctions)
 
         // Build TableCell matrix
@@ -730,6 +762,211 @@ object TableDetector {
             }
         }
         return debugImage
+    }
+
+    /**
+     * Second-pass filter (run before [TablePropagator.propagateRobustPolyLineGrid]) that drops
+     * spurious interior horizontal lines (e.g. a straight pen stroke drawn across multiple columns
+     * inside a row) when all three conditions hold:
+     * 1. One of its two neighbouring body rows is too narrow compared to the median body row height.
+     * 2. Its trimmed length is less than 85% of the detected table width at that row.
+     * 3. In the time start/finish columns, the two neighbouring rows either have an alphanumeric
+     *    text box positioned on the dividing line itself or at least one of the two cells has no
+     *    valid time text (checked via [TableQualityVerifier.isValidTimeCellText]).
+     *
+     * Lines 0 and 1 (header / first row) and the bottom table border are never dropped.
+     */
+    internal fun dropSpuriousHorizontalLines(
+        gray: Mat,
+        sortedHorizontalLines: List<PolyLineSegment>,
+        sortedVerticalLines: List<PolyLineSegment>,
+        settings: TableLayout,
+        detectTextBoxes: (Mat, org.opencv.core.Rect) -> List<TextBox>
+    ): List<PolyLineSegment> {
+        val currentHorizontal = sortedHorizontalLines.toMutableList()
+        val colLineCount = sortedVerticalLines.size
+        if (colLineCount < 2) return currentHorizontal
+        val timeCols = listOf(settings.timeStartCol, settings.timeEndCol)
+            .distinct()
+            .filter { it in 0 until (colLineCount - 1) }
+        if (timeCols.isEmpty()) return currentHorizontal
+
+        val rejectedCandidates = HashSet<PolyLineSegment>()
+        val leftVertical = sortedVerticalLines.first()
+        val rightVertical = sortedVerticalLines.last()
+
+        while (currentHorizontal.size >= 4) {
+            val lineCount = currentHorizontal.size
+
+            val bodyRowHeights = (1 until lineCount - 1).map { r ->
+                estimateRowHeightBetween(currentHorizontal[r], currentHorizontal[r + 1], sortedVerticalLines)
+            }
+            if (bodyRowHeights.isEmpty()) break
+            val medianRowHeight = medianOf(bodyRowHeights)
+            if (medianRowHeight <= 0.0) break
+
+            // Gather interior body lines (indices 2..lineCount-2; never drop header lines 0/1 or bottom border)
+            // that satisfy conditions (1) narrow neighbouring row and (2) shorter than 85% of table width.
+            data class Candidate(
+                val index: Int,
+                val line: PolyLineSegment,
+                val narrowRatio: Double,
+                val widthRatio: Double
+            )
+
+            val candidates = (2 until lineCount - 1).mapNotNull { i ->
+                val line = currentHorizontal[i]
+                if (line in rejectedCandidates) return@mapNotNull null
+
+                val heightAbove = bodyRowHeights[i - 2] // row (i - 1), indexed from body row 1
+                val heightBelow = bodyRowHeights[i - 1] // row i
+                val narrowRatio = minOf(heightAbove, heightBelow) / medianRowHeight
+                if (narrowRatio >= NARROW_ROW_HEIGHT_RATIO) return@mapNotNull null
+
+                val leftBorderPt = findOrEstimateIntersection(line, leftVertical)
+                val rightBorderPt = findOrEstimateIntersection(line, rightVertical)
+                val tableWidth = abs(rightBorderPt.x - leftBorderPt.x)
+                if (tableWidth <= 0.0) return@mapNotNull null
+
+                val trimmedLength = line.trimExtendedEndpoints().length
+                val widthRatio = trimmedLength / tableWidth
+                if (widthRatio >= MAX_SPURIOUS_LINE_WIDTH_RATIO) return@mapNotNull null
+
+                Candidate(i, line, narrowRatio, widthRatio)
+            }.sortedBy { it.widthRatio } // Evaluate shortest spurious candidates first
+
+            var droppedAny = false
+            for (candidate in candidates) {
+                val satisfiesTextCondition = timeCols.all { col ->
+                    columnSatisfiesSpuriousLineTextCondition(
+                        gray = gray,
+                        upperLine = currentHorizontal[candidate.index - 1],
+                        dividingLine = currentHorizontal[candidate.index],
+                        lowerLine = currentHorizontal[candidate.index + 1],
+                        leftColLine = sortedVerticalLines[col],
+                        rightColLine = sortedVerticalLines[col + 1],
+                        detectTextBoxes = detectTextBoxes
+                    )
+                }
+                if (satisfiesTextCondition) {
+                    AppLog.iSafe(
+                        "TableDetector",
+                        "Dropped spurious horizontal line at index=${candidate.index} " +
+                            "(narrowRatio=${"%.2f".format(candidate.narrowRatio)}, widthRatio=${"%.2f".format(candidate.widthRatio)})"
+                    )
+                    currentHorizontal.removeAt(candidate.index)
+                    droppedAny = true
+                    break
+                } else {
+                    rejectedCandidates.add(candidate.line)
+                }
+            }
+
+            if (!droppedAny) break
+        }
+
+        return currentHorizontal
+    }
+
+    private fun estimateRowHeightBetween(
+        upperLine: PolyLineSegment,
+        lowerLine: PolyLineSegment,
+        verticalLines: List<PolyLineSegment>
+    ): Double {
+        var sum = 0.0
+        for (vLine in verticalLines) {
+            val topPt = findOrEstimateIntersection(upperLine, vLine)
+            val bottomPt = findOrEstimateIntersection(lowerLine, vLine)
+            sum += abs(bottomPt.y - topPt.y)
+        }
+        return sum / verticalLines.size
+    }
+
+    /**
+     * Figures or estimates where a horizontal polyline and a vertical polyline meet, using direct
+     * polyline intersection first, then ray-trend projection, then endpoint-midpoint fallback.
+     */
+    private fun findOrEstimateIntersection(hLine: PolyLineSegment, vLine: PolyLineSegment): Point {
+        return hLine.findIntersection(vLine)
+            ?: TablePropagator.estimateLineTrendCrossing(hLine, vLine)
+            ?: Point((vLine.firstPoint.x + vLine.lastPoint.x) / 2.0, (hLine.firstPoint.y + hLine.lastPoint.y) / 2.0)
+    }
+
+    private fun medianOf(values: List<Double>): Double {
+        val sorted = values.sorted()
+        val mid = sorted.size / 2
+        return if (sorted.size % 2 == 0) {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        } else {
+            sorted[mid]
+        }
+    }
+
+    private fun columnSatisfiesSpuriousLineTextCondition(
+        gray: Mat,
+        upperLine: PolyLineSegment,
+        dividingLine: PolyLineSegment,
+        lowerLine: PolyLineSegment,
+        leftColLine: PolyLineSegment,
+        rightColLine: PolyLineSegment,
+        detectTextBoxes: (Mat, org.opencv.core.Rect) -> List<TextBox>
+    ): Boolean {
+        val topLeft = findOrEstimateIntersection(upperLine, leftColLine)
+        val topRight = findOrEstimateIntersection(upperLine, rightColLine)
+        val divLeft = findOrEstimateIntersection(dividingLine, leftColLine)
+        val divRight = findOrEstimateIntersection(dividingLine, rightColLine)
+        val bottomLeft = findOrEstimateIntersection(lowerLine, leftColLine)
+        val bottomRight = findOrEstimateIntersection(lowerLine, rightColLine)
+
+        val rawLeft = minOf(topLeft.x, divLeft.x, bottomLeft.x).toInt()
+        val rawRight = maxOf(topRight.x, divRight.x, bottomRight.x).toInt()
+        val rawTop = minOf(topLeft.y, topRight.y).toInt()
+        val rawBottom = maxOf(bottomLeft.y, bottomRight.y).toInt()
+
+        val insetX = minOf(SPURIOUS_LINE_OCR_INSET_PX, max(0, (rawRight - rawLeft - 2) / 2))
+        val insetY = minOf(SPURIOUS_LINE_OCR_INSET_PX, max(0, (rawBottom - rawTop - 2) / 2))
+
+        val left = (rawLeft + insetX).coerceIn(0, gray.cols() - 1)
+        val top = (rawTop + insetY).coerceIn(0, gray.rows() - 1)
+        val right = (rawRight - insetX).coerceIn(left + 1, gray.cols())
+        val bottom = (rawBottom - insetY).coerceIn(top + 1, gray.rows())
+
+        val region = org.opencv.core.Rect(left, top, right - left, bottom - top)
+        val boxes = detectTextBoxes(gray, region).filter { it.text.any(Char::isLetterOrDigit) }
+        if (boxes.isEmpty()) return true
+
+        val hasTextCrossingLine = boxes.any { box ->
+            horizontalSegmentCrossesBox(divLeft, divRight, box)
+        }
+        if (hasTextCrossingLine) return true
+
+        val textAbove = boxes
+            .filter { it.centerY < interpolateSegmentY(divLeft, divRight, it.centerX) }
+            .sortedBy { it.left }
+            .joinToString(" ") { it.text }
+        val textBelow = boxes
+            .filter { it.centerY > interpolateSegmentY(divLeft, divRight, it.centerX) }
+            .sortedBy { it.left }
+            .joinToString(" ") { it.text }
+
+        val hasValidTextAbove = TableQualityVerifier.isValidTimeCellText(textAbove)
+        val hasValidTextBelow = TableQualityVerifier.isValidTimeCellText(textBelow)
+        return !hasValidTextAbove || !hasValidTextBelow
+    }
+
+    internal fun horizontalSegmentCrossesBox(divLeft: Point, divRight: Point, box: TextBox): Boolean {
+        val yAtLeft = interpolateSegmentY(divLeft, divRight, box.left)
+        val yAtRight = interpolateSegmentY(divLeft, divRight, box.right)
+        val lineTop = minOf(yAtLeft, yAtRight)
+        val lineBottom = maxOf(yAtLeft, yAtRight)
+        return lineBottom >= box.top && lineTop <= box.bottom
+    }
+
+    private fun interpolateSegmentY(p1: Point, p2: Point, x: Double): Double {
+        val dx = p2.x - p1.x
+        if (abs(dx) < 1e-6) return (p1.y + p2.y) / 2.0
+        val t = ((x - p1.x) / dx).coerceIn(0.0, 1.0)
+        return p1.y + t * (p2.y - p1.y)
     }
 
 }

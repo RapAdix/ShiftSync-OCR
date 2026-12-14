@@ -207,7 +207,7 @@ object TablePropagator {
      * Projects the general direction rays of two non-intersecting PolyLineSegments
      * and finds their line-line intersection point.
      */
-    private fun estimateLineTrendCrossing(hLine: PolyLineSegment, vLine: PolyLineSegment): Point? {
+    internal fun estimateLineTrendCrossing(hLine: PolyLineSegment, vLine: PolyLineSegment): Point? {
         val hP1 = hLine.firstPoint
         val hP2 = hLine.lastPoint
         val vP1 = vLine.firstPoint

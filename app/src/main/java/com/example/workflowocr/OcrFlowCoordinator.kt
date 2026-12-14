@@ -223,7 +223,11 @@ class OcrFlowCoordinator(
                     // Note: deskewGrayMat should return a NEW Mat if it modifies it
                     deskewMat = TableDetector.deskewGrayMat(grayMat) ?: grayMat
 
-                    val result = TableDetector.detectTableCellsByLines(deskewMat, tableViewModel.activeLayout)
+                    val result = TableDetector.detectTableCellsByLines(
+                        deskewMat,
+                        tableViewModel.activeLayout,
+                        TextProcessor::detectTextBoxes
+                    )
                     try {
                         currentCoroutineContext().ensureActive()
                         result

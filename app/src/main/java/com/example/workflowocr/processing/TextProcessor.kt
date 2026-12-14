@@ -11,12 +11,56 @@ import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import org.opencv.core.Mat
 import org.opencv.core.Rect
+import java.util.Locale
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.roundToInt
+
+/** Pure-Kotlin 2D point representing an OCR text quadrilateral corner. */
+data class Point2D(val x: Float, val y: Float)
+
+/** Represents a single OCR text element box with quadrilateral corner points. */
+data class TextBox(val text: String, val corners: Array<Point2D>) {
+    constructor(left: Double, top: Double, right: Double, bottom: Double, text: String = "") : this(
+        text = text,
+        corners = arrayOf(
+            Point2D(left.toFloat(), top.toFloat()),
+            Point2D(right.toFloat(), top.toFloat()),
+            Point2D(right.toFloat(), bottom.toFloat()),
+            Point2D(left.toFloat(), bottom.toFloat())
+        )
+    )
+
+    val centerX get() = corners.map { it.x }.average()
+    val centerY get() = corners.map { it.y }.average()
+    val left get() = corners.minOf { it.x }.toDouble()
+    val right get() = corners.maxOf { it.x }.toDouble()
+    val top get() = corners.minOf { it.y }.toDouble()
+    val bottom get() = corners.maxOf { it.y }.toDouble()
+
+    /** Cleaned alphanumeric tokens for robust header matching (e.g. "POSITIONS", "GC", "START"). */
+    val tokens get() = text.uppercase(Locale.ROOT).split(Regex("[^A-Z0-9]+")).filter(String::isNotBlank)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (javaClass != other?.javaClass) return false
+        other as TextBox
+        if (text != other.text) return false
+        if (!corners.contentEquals(other.corners)) return false
+        return true
+    }
+
+    override fun hashCode(): Int {
+        var result = text.hashCode()
+        result = (31 * result) + corners.contentHashCode()
+        return result
+    }
+}
 
 object TextProcessor {
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
@@ -240,6 +284,71 @@ object TextProcessor {
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
             .addOnSuccessListener { continuation.resume(it) }
             .addOnFailureListener { continuation.resumeWithException(it) }
+    }
+
+    /**
+     * Recognizes text boxes inside a small [region] of [gray] (avoiding full-page bitmap allocation),
+     * upscales the crop 1.5x for reliable recognition, and maps element boxes back to [gray] coordinates.
+     */
+    fun detectTextBoxes(gray: Mat, region: Rect): List<TextBox> {
+        if (region.width <= 0 || region.height <= 0 || gray.empty()) return emptyList()
+        val x = region.x.coerceIn(0, gray.cols() - 1)
+        val y = region.y.coerceIn(0, gray.rows() - 1)
+        val w = region.width.coerceIn(1, gray.cols() - x)
+        val h = region.height.coerceIn(1, gray.rows() - y)
+        val scale = 1.5f
+        val subMat = gray.submat(Rect(x, y, w, h))
+        var rawBitmap: Bitmap? = null
+        var scaledBitmap: Bitmap? = null
+        return try {
+            rawBitmap = ImageProcessor.matToBitmap(subMat)
+            val matrix = Matrix().apply { postScale(scale, scale) }
+            scaledBitmap = ensureMinMlKitSize(
+                Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true)
+            )
+            val visionText = runBlocking { recognize(InputImage.fromBitmap(scaledBitmap, 0)) }
+                ?: return emptyList()
+
+            val boxes = mutableListOf<TextBox>()
+            fun addBox(text: String, cornerPoints: Array<android.graphics.Point>?, boundingBox: android.graphics.Rect?) {
+                if (cornerPoints != null && cornerPoints.size == 4) {
+                    boxes += TextBox(
+                        text = text,
+                        corners = Array(4) { i ->
+                            Point2D(
+                                (x + cornerPoints[i].x / scale.toDouble()).toFloat(),
+                                (y + cornerPoints[i].y / scale.toDouble()).toFloat()
+                            )
+                        }
+                    )
+                } else if (boundingBox != null) {
+                    boxes += TextBox(
+                        left = x + boundingBox.left / scale.toDouble(),
+                        top = y + boundingBox.top / scale.toDouble(),
+                        right = x + boundingBox.right / scale.toDouble(),
+                        bottom = y + boundingBox.bottom / scale.toDouble(),
+                        text = text
+                    )
+                }
+            }
+            visionText.textBlocks.flatMap { it.lines }.forEach { line ->
+                if (line.elements.isEmpty()) {
+                    addBox(line.text, line.cornerPoints, line.boundingBox)
+                } else {
+                    line.elements.forEach { element ->
+                        addBox(element.text, element.cornerPoints, element.boundingBox)
+                    }
+                }
+            }
+            boxes
+        } catch (e: Exception) {
+            AppLog.wSafe("TextProcessor", "Spurious-line OCR box check failed: ${e.message}")
+            emptyList()
+        } finally {
+            scaledBitmap?.recycle()
+            rawBitmap?.recycle()
+            subMat.release()
+        }
     }
 
     private suspend fun recognize(inputImage: InputImage): Text? =
